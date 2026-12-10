@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { flushSync } from "react-dom";
 import { Link, useNavigate } from "react-router-dom";
 import { CalendarCheck, ChevronLeft, ChevronRight, Download, GanttChart, List, Plus, Printer } from "lucide-react";
 import { printPage } from "../lib/print";
@@ -7,7 +8,7 @@ import { fullName, supabase } from "../lib/supabase";
 import { useMe } from "../lib/session";
 import {
   GOAL_STATUS, GOAL_TYPE, currentQuarter, fmtDay, isoDay, qLabel, quarterEnd, shiftQuarter, today, useMembers,
-  type Quarter, type Goal, type GoalStatus, type GoalType,
+  type Quarter, type Goal, type GoalResource, type GoalStatus, type GoalType,
 } from "../lib/data";
 import { Avatar, Empty, Menu, Progress, Section } from "../components/ui";
 import { QuarterClose } from "../components/QuarterClose";
@@ -28,6 +29,8 @@ export function Goals() {
   const f = filters.values;
   const [goals, setGoals] = useState<Goal[] | null>(null);
   const [steps, setSteps] = useState<Record<string, StepDot[]>>({});
+  // Printing each Goal's own sheet after the summary: their resources, loaded when asked for.
+  const [sheets, setSheets] = useState<Record<string, GoalResource[]> | null>(null);
   const [view, setView] = useState<"list" | "timeline">("list");
   const [closing, setClosing] = useState(false);
   const [showFilters, setShowFilters] = useState(filters.active > 0);
@@ -105,6 +108,15 @@ export function Goals() {
     </li>
   );
   const tally = (id: string) => ({ done: (steps[id] ?? []).filter((x) => x.completed_on).length, total: (steps[id] ?? []).length });
+  /** The summary, then each Goal shown (in the same order) on its own page. */
+  const printWithSheets = async () => {
+    const ids = shown.map((r) => r.id);
+    const { data } = await supabase.from("ss_goal_resources").select("*").in("goal_id", ids).order("sort_order");
+    const byGoal: Record<string, GoalResource[]> = {};
+    for (const x of (data ?? []) as GoalResource[]) (byGoal[x.goal_id] ??= []).push(x);
+    flushSync(() => setSheets(byGoal));
+    printPage(`${w("Goals")} ${qLabel(q)} with each ${w("Goal")}`);
+  };
   const exportCsv = () => downloadCsv(`goals-${qLabel(q).replace(" ", "-")}`,
     ["Title", "Owner", "Type", "Status", "Draft", "Quarter", "Due", "Steps done", "Steps", "Specific", "Measurable", "Actionable", "Reviewable", "Time-framed", "Finish line", "Description"],
     shown.map((r) => {
@@ -138,7 +150,8 @@ export function Goals() {
         <FilterButton open={showFilters} active={filters.active} onToggle={() => setShowFilters(!showFilters)} />
         <Menu items={[
           { label: `Close out ${qLabel(q)}`, icon: <CalendarCheck size={16} />, onSelect: () => setClosing(true), hidden: !(canClose && toClose.length > 0) },
-          { label: "Print", icon: <Printer size={16} />, onSelect: () => printPage(`${w("Goals")} ${qLabel(q)}`) },
+          { label: "Print summary", icon: <Printer size={16} />, onSelect: () => { flushSync(() => setSheets(null)); printPage(`${w("Goals")} ${qLabel(q)}`); } },
+          { label: `Print summary and each ${w("Goal")}`, icon: <Printer size={16} />, onSelect: printWithSheets, hidden: !shown.length },
           { label: "Export CSV", icon: <Download size={16} />, onSelect: exportCsv },
         ]} />
       </div>
@@ -159,6 +172,7 @@ export function Goals() {
       {closing && <QuarterClose q={q} goals={toClose} onClose={() => setClosing(false)} onDone={() => { setClosing(false); setReload((n) => n + 1); }} />}
 
       {goals && shown.length > 0 && <GoalsPrint goals={shown} groupBy={f.sort === "status" || f.sort === "type" ? f.sort : null} byId={byId} tally={tally} isOpen={isOpen} />}
+      {goals && sheets && printOrder(shown, f.sort).map((r) => <GoalSheet key={r.id} goal={r} q={q} steps={steps[r.id] ?? []} resources={sheets[r.id] ?? []} byId={byId} isOpen={isOpen} />)}
       <div className={view === "timeline" ? "" : "no-print"}>
       {goals === null ? <p className="muted">Loading…</p> : shown.length === 0 ? (
         <Empty>{goals.length ? w("No Goals match these filters.") : `No ${w("Goals")} for ${qLabel(q)}.`}</Empty>
@@ -274,5 +288,81 @@ function Timeline({ goals, steps, q, onOpen }: { goals: Goal[]; steps: Record<st
       })}
       <p className="small muted" style={{ marginTop: 6 }}>Dots are next steps (green done, red late). The dark mark is the due date; the green line is today.</p>
     </div>
+  );
+}
+
+/** Goals in the order the printed summary lists them (grouped like the screen). */
+function printOrder(list: Goal[], sort: string): Goal[] {
+  if (sort === "status") return GROUPS.flatMap((g) => list.filter((r) => r.status === g));
+  if (sort === "type") return TYPE_GROUPS.flatMap((g) => list.filter((r) => r.goal_type === g));
+  return list;
+}
+
+const SMART_PRINT: { key: keyof Goal; label: string }[] = [
+  { key: "smart_specific", label: "Specific" }, { key: "smart_measurable", label: "Measurable" }, { key: "smart_actionable", label: "Actionable" },
+  { key: "smart_reviewable", label: "Reviewable" }, { key: "smart_time_framed", label: "Time-framed" },
+];
+
+/** One Goal's own printed page: details, finish line, SMART plan, steps and resources. */
+function GoalSheet({ goal: r, q, steps, resources, byId, isOpen }: {
+  goal: Goal; q: Quarter; steps: StepDot[]; resources: GoalResource[]; byId: ReturnType<typeof useMembers>["byId"]; isOpen: (r: Goal) => boolean;
+}) {
+  const owner = byId(r.owner_member_id);
+  const reviewer = byId(r.reviewed_by_member_id);
+  const done = steps.filter((x) => x.completed_on).length;
+  const now = today();
+  const smart = SMART_PRINT.filter((x) => (r[x.key] as string | null)?.trim());
+  return (
+    <section className="print-block print-page-break goal-sheet">
+      <div className="gs-kicker">{w("Goal")} · {r.quarter && r.quarter_year ? `Q${r.quarter} ${r.quarter_year}` : qLabel(q)}</div>
+      <div className="gs-head">
+        <h2 className="gs-title">{r.title}{!r.is_live && <span className="gt-draft"> · Draft</span>}</h2>
+        <span className={`badge ${GOAL_STATUS[r.status].badge}`}>{GOAL_STATUS[r.status].label}</span>
+      </div>
+      <dl className="gs-meta">
+        <div><dt>Owner</dt><dd>{owner ? fullName(owner) : "Unassigned"}</dd></div>
+        <div><dt>Type</dt><dd>{GOAL_TYPE[r.goal_type]}</dd></div>
+        <div><dt>Quarter</dt><dd>{r.quarter && r.quarter_year ? `Q${r.quarter} ${r.quarter_year}` : "—"}</dd></div>
+        <div><dt>Due</dt><dd className={isOpen(r) && r.due_date && r.due_date < now ? "gt-late" : ""}>{r.due_date ? fmtDay(r.due_date, true) : "—"}</dd></div>
+        <div><dt>Steps</dt><dd>{steps.length ? `${done} of ${steps.length} done` : "None"}</dd></div>
+        {(reviewer || r.reviewed_by_text) && <div><dt>Reviewed by</dt><dd>{reviewer ? fullName(reviewer) : r.reviewed_by_text}</dd></div>}
+      </dl>
+      {r.description && <p className="gs-desc">{r.description}</p>}
+      {r.finish_line && (
+        <div className="gs-block">
+          <h3 className="gs-label">Finish line</h3>
+          <p className="gs-text">{r.finish_line}
+            {r.finish_line_due && <span className="gs-note"> · by {fmtDay(r.finish_line_due, true)}</span>}
+            {r.finish_line_completed_on && <span className="gs-note"> · reached {fmtDay(r.finish_line_completed_on, true)}</span>}</p>
+        </div>
+      )}
+      {smart.length > 0 && (
+        <div className="gs-block">
+          <h3 className="gs-label">SMART Plan</h3>
+          <dl className="gs-smart">{smart.map((x) => <div key={x.key}><dt>{x.label}</dt><dd>{r[x.key] as string}</dd></div>)}</dl>
+        </div>
+      )}
+      <div className="gs-block">
+        <h3 className="gs-label">Steps</h3>
+        {steps.length === 0 ? <p className="gs-note">No steps.</p> : (
+          <ol className="gs-steps">
+            {steps.map((x, i) => (
+              <li key={i} className={x.completed_on ? "gs-done" : ""}>
+                <span className="gs-box" aria-hidden>{x.completed_on ? "✓" : ""}</span>
+                <span className="gs-step">{x.activity || "Untitled step"}</span>
+                <span className={`gs-when${!x.completed_on && x.due_on && x.due_on < now ? " gt-late" : ""}`}>
+                  {x.completed_on ? `Done ${fmtDay(x.completed_on, true)}` : x.due_on ? `By ${fmtDay(x.due_on, true)}` : ""}</span>
+              </li>
+            ))}
+          </ol>
+        )}
+      </div>
+      {resources.length > 0 && (
+        <div className="gs-block">
+          <h3 className="gs-label">Resources</h3>
+          <ul className="gs-resources">{resources.map((x) => <li key={x.id}>{x.description}</li>)}</ul>
+        </div>
+      )}
+    </section>
   );
 }

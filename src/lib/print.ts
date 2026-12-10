@@ -63,12 +63,12 @@ async function makePdf(title: string) {
     const scale = 2;
     const canvas = await html2canvas(holder, { scale, backgroundColor: "#ffffff", useCORS: true, logging: false, windowWidth: CSS_W });
 
-    // Page breaks fall between rows and sections where possible, and before "page two" markers.
+    // Page breaks fall between rows and sections where possible, and always before "page two" and page-break markers.
     const top = holder.getBoundingClientRect().top;
     const yOf = (el: Element) => el.getBoundingClientRect().top - top;
     const stops = Array.from(holder.querySelectorAll(".list > li, .fold, section, .card, h2, h3, .goal-summary, .print-filters, p"))
       .map(yOf).filter((y) => y > 0).sort((a, b) => a - b);
-    const forced = Array.from(holder.querySelectorAll(".plan-page-two")).map(yOf);
+    const forced = Array.from(holder.querySelectorAll(".plan-page-two, .print-page-break")).map(yOf);
     const total = holder.scrollHeight;
     const pxPerPt = CSS_W / (PAGE_W - 2 * MARGIN_X);
     const pageH = (PAGE_H - MARGIN_TOP - MARGIN_BOTTOM) * pxPerPt;
