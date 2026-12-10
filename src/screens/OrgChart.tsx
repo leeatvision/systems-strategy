@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { Archive, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, BadgeCheck, Copy, GripVertical, Pencil, Plus, Printer, Trash2 } from "lucide-react";
-import { printPage } from "../lib/print";
+import { printPage, printsAsPdf } from "../lib/print";
+import { flushSync } from "react-dom";
 import { friendlyError, fullName, supabase } from "../lib/supabase";
 import { useMe } from "../lib/session";
 import { fmtDay, useMembers } from "../lib/data";
@@ -27,6 +28,8 @@ export function ChartScreen() {
   const [holders, setHolders] = useState<Holder[]>([]);
   const [editing, setEditing] = useState<{ position: Position | null; parent: string | null } | null>(null);
   const [error, setError] = useState("");
+  // A printout being made: tree or list, and how far it's shrunk to fit one page.
+  const [printing, setPrinting] = useState<{ layout: "tree" | "list"; zoom: number } | null>(null);
   // A position being dragged by its handle: where the pointer is and which drop target ("top" or a position id) it's over.
   const [drag, setDrag] = useState<{ id: string; title: string; x: number; y: number; over: string | null } | null>(null);
   const dragging = drag !== null;
@@ -179,6 +182,29 @@ export function ChartScreen() {
     onPointerCancel: () => setDrag(null),
   });
 
+  /**
+   * Print the chart on one page, as a tree or as an indented list: lay it out for paper, measure it,
+   * then shrink it just enough to fit. A wide tree prints landscape (a phone's PDF is always portrait).
+   */
+  const printChart = (layout: "tree" | "list") => {
+    flushSync(() => setPrinting({ layout, zoom: 1 }));
+    const inner = document.querySelector<HTMLElement>(".org-print-inner");
+    const cw = inner?.scrollWidth ?? 1, ch = inner?.scrollHeight ?? 1;
+    const landscape = layout === "tree" && cw > ch * 1.15 && !printsAsPdf();
+    // Letter paper less the margins, header, title and footer, in CSS pixels (96 an inch).
+    const [availW, availH] = landscape ? [10 * 96, 7.45 * 96 - 175] : [7.5 * 96, 9.95 * 96 - 185];
+    const zoom = Math.min(1, availW / cw, availH / ch);
+    flushSync(() => setPrinting({ layout, zoom }));
+    const page = document.createElement("style");
+    page.id = "org-print-page";
+    page.textContent = `@media print { @page { size: letter ${landscape ? "landscape" : "portrait"}; } }`;
+    document.getElementById("org-print-page")?.remove();
+    document.head.appendChild(page);
+    const done = () => { page.remove(); setPrinting(null); window.removeEventListener("afterprint", done); };
+    window.addEventListener("afterprint", done);
+    printPage(`${w(chart.title)}${layout === "list" ? " list" : ""}`);
+  };
+
   const node = (s: Position) => {
     const hs = holders.filter((h) => h.position_id === s.id).sort((a, b) => Number(b.is_primary) - Number(a.is_primary));
     const kids = children(s.id);
@@ -222,7 +248,8 @@ export function ChartScreen() {
         <span className="spacer" />
         <Menu items={[
           { label: "Add a Top Position", icon: <Plus size={16} />, onSelect: () => setEditing({ position: null, parent: null }), hidden: !isOwner },
-          { label: "Print", icon: <Printer size={16} />, onSelect: () => printPage(chart.title) },
+          { label: "Print as a tree (one page)", icon: <Printer size={16} />, onSelect: () => printChart("tree"), hidden: !positions.length },
+          { label: "Print as a list (one page)", icon: <Printer size={16} />, onSelect: () => printChart("list"), hidden: !positions.length },
           { label: "Make a draft copy", icon: <Copy size={16} />, onSelect: () => createChart(chart), hidden: !isOwner || chart.status !== "official" },
           { label: "Archive draft", icon: <Archive size={16} />, danger: true, hidden: !isOwner || chart.status === "official",
             onSelect: async () => { if (confirm("Archive this draft?")) { await supabase.from("ss_org_charts").update({ status: "archived" }).eq("id", chart.id); load(""); } } },
@@ -249,7 +276,8 @@ export function ChartScreen() {
       </div>
       {error && <p className="error">{error}</p>}
       {drag && <div data-drop="top" className={`drop-top no-print${drag.over === "top" ? " drop-ok" : ""}`}>Drop here to make it a top Position</div>}
-      {positions.length ? <ZoomView refitKey={`${chart.id}:${positions.length}:${holders.length}`}><ul className="org org-tree">{children(null).map(node)}</ul></ZoomView> : <Empty>No Positions yet. Add the top Position.</Empty>}
+      {printing && <ChartPrint layout={printing.layout} zoom={printing.zoom} positions={positions} holders={holders} byId={byId} />}
+      {positions.length ? <div className="no-print"><ZoomView refitKey={`${chart.id}:${positions.length}:${holders.length}`}><ul className="org org-tree">{children(null).map(node)}</ul></ZoomView></div> : <Empty>No Positions yet. Add the top Position.</Empty>}
       {drag && <div className="drag-ghost" style={{ left: drag.x + 12, top: drag.y + 12 }}>{drag.title}{drag.over && <span className="small"> → {drag.over === "top" ? "top Position" : positions.find((x) => x.id === drag.over)?.title}</span>}</div>}
       {editing && <PositionSheet position={editing.position} parent={editing.parent} chartId={chart.id} positions={positions} holders={holders}
         onClose={() => setEditing(null)} onSaved={() => { setEditing(null); load(chart.id); }} />}
@@ -353,3 +381,43 @@ function PositionSheet({ position, parent, chartId, positions, holders, onClose,
   );
 }
 
+
+/** The chart laid out for paper (tree or indented list), without the editing controls. */
+function ChartPrint({ layout, zoom, positions, holders, byId }: {
+  layout: "tree" | "list"; zoom: number; positions: Position[]; holders: Holder[]; byId: ReturnType<typeof useMembers>["byId"];
+}) {
+  const kids = (parent: string | null) => positions.filter((p) => (p.parent_position_id ?? null) === parent).sort((a, b) => a.sort_order - b.sort_order);
+  const node = (s: Position) => {
+    const hs = holders.filter((h) => h.position_id === s.id).sort((a, b) => Number(b.is_primary) - Number(a.is_primary));
+    const under = kids(s.id);
+    return (
+      <li key={s.id} className={layout === "tree" ? "org-node" : "op-li"}>
+        <div className={`op-box${s.is_assistant ? " op-assistant" : ""}`}>
+          <div className="op-title">
+            <strong>{s.title}</strong>
+            {s.position_role !== "none" && <span className="op-tag">{ROLE_BADGE[s.position_role]}</span>}
+            {s.is_assistant && <span className="op-tag">Assistant</span>}
+          </div>
+          <div className="op-people">{hs.length ? hs.map((h) => {
+            const m = h.member_id ? byId(h.member_id) : undefined;
+            return <span key={h.id} className={m ? "" : "op-open"}>{m ? fullName(m) : h.placeholder_name ?? "Open Position"}</span>;
+          }) : <span className="op-open">Open Position</span>}</div>
+          {s.roles.length > 0 && (layout === "list"
+            ? <div className="op-roles-line">{s.roles.join(" · ")}</div>
+            : <ul className="op-roles">{s.roles.map((r, i) => <li key={i}>{r}</li>)}</ul>)}
+        </div>
+        {/* In the tree, positions with no one under them stack in a column, so a wide chart stays readable. */}
+        {under.length > 0 && (layout === "list"
+          ? <ul className="op-sub">{under.map(node)}</ul>
+          : <ul className={`org-kids${under.length > 1 && under.every((k) => !kids(k.id).length) ? " org-stack" : ""}`}>{under.map(node)}</ul>)}
+      </li>
+    );
+  };
+  return (
+    <div className={`print-block org-print org-print-${layout}`}>
+      <div className="org-print-inner" style={{ zoom }}>
+        <ul className={layout === "tree" ? "org org-tree" : "op-list"}>{kids(null).map(node)}</ul>
+      </div>
+    </div>
+  );
+}

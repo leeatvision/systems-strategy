@@ -5,10 +5,14 @@
  * where Print, Save to Files and sending are all available.
  */
 export function printPage(title: string) {
-  const standalone = window.matchMedia("(display-mode: standalone)").matches || (navigator as { standalone?: boolean }).standalone === true;
-  const phone = window.matchMedia("(pointer: coarse)").matches;
-  if (!(standalone && phone)) { window.print(); return; }
+  if (!printsAsPdf()) { window.print(); return; }
   void makePdf(title);
+}
+
+/** Whether printing here makes a PDF (the app installed on a phone) rather than opening the print dialog. */
+export function printsAsPdf(): boolean {
+  const standalone = window.matchMedia("(display-mode: standalone)").matches || (navigator as { standalone?: boolean }).standalone === true;
+  return standalone && window.matchMedia("(pointer: coarse)").matches;
 }
 
 const PAGE_W = 612, PAGE_H = 792, MARGIN_X = 36, MARGIN_TOP = 34, MARGIN_BOTTOM = 46; // US Letter, in points

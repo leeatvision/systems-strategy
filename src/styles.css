@@ -1092,3 +1092,41 @@ html[data-readonly] .menu-trigger, html[data-readonly] .rate-btn, html[data-read
   .gs-resources li { margin-bottom: 3px; }
 }
 @media print { .gs-kicker { font-size: 9.5px; text-transform: uppercase; letter-spacing: .1em; color: var(--print-muted); margin-bottom: 4px; } }
+
+/* The chart laid out for paper. On screen it sits out of sight so it can be measured before printing. */
+@media screen { .org-print.print-block { display: block; position: absolute; left: -30000px; top: 0; visibility: hidden; } }
+.org-print-inner { width: max-content; }
+.org-print-list .org-print-inner { width: 7.2in; }
+.org-print .op-box { background: #fff; border: 1px solid var(--print-rule, #d9dcdc); border-radius: 6px; padding: 6px 8px; color: var(--print-ink, #222); box-shadow: none; }
+.org-print-tree .op-box { width: 190px; }
+.org-print .op-title { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: baseline; font-size: 12px; border-bottom: 2px solid var(--print-accent, #3a9a3a); padding-bottom: 3px; margin-bottom: 4px; }
+.org-print .op-tag { font-size: 9px; text-transform: uppercase; letter-spacing: .05em; color: var(--print-accent-ink, #2a6a2a); }
+.org-print .op-people { display: flex; flex-direction: column; font-size: 11px; font-weight: 600; }
+.org-print .op-open { color: var(--print-muted, #777); font-weight: 400; font-style: italic; }
+.org-print .op-roles { margin: 4px 0 0; padding-left: 14px; font-size: 10px; color: var(--print-ink, #222); }
+.org-print .op-roles li { margin: 1px 0; }
+.org-print-list .org-list .op-box { max-width: 4.6in; }
+.org-print .op-roles { list-style: disc; }
+/* Tree: a column of positions with no one under them. */
+.org-print-tree .org-tree .org-kids.org-stack { flex-direction: column; align-items: center; padding-top: 0; }
+.org-print-tree .org-tree .org-kids.org-stack::before { height: 10px; }
+.org-print-tree .org-tree .org-stack > .org-node { padding: 10px 0 0; }
+.org-print-tree .org-tree .org-stack > .org-node::before { display: none; }
+.org-print-tree .org-tree .org-stack > .org-node::after { height: 10px; }
+/* List: one compact, indented row per position (its own styles, the same at any screen width). */
+.org-print { font-size: 11.5px; line-height: 1.35; }
+.op-list, .op-sub { list-style: none; margin: 0; padding: 0; }
+.op-sub { margin-left: 12px; padding-left: 14px; border-left: 1px solid var(--print-rule, #d9dcdc); }
+.op-li { position: relative; padding-top: 5px; }
+.op-sub > .op-li::before { content: ""; position: absolute; left: -14px; top: 17px; width: 14px; border-top: 1px solid var(--print-rule, #d9dcdc); }
+.org-print-list .op-box { display: grid; grid-template-columns: 2.1in 1fr; gap: 2px 10px; padding: 4px 8px; }
+.org-print-list .op-title { border-bottom: 0; margin: 0; padding: 0 0 0 6px; border-left: 3px solid var(--print-accent, #3a9a3a); }
+.org-print-list .op-people { flex-direction: row; flex-wrap: wrap; gap: 0 8px; }
+.org-print-list .op-roles-line { grid-column: 1 / -1; font-size: 10px; color: var(--print-muted, #666); padding-left: 9px; }
+.org-print .op-assistant .op-title { border-color: var(--print-muted, #999); }
+@media print {
+  .org-print { position: static; visibility: visible; }
+  .org-print .op-box { break-inside: avoid; }
+}
+/* The list's connecting line stops at each group's last position. */
+.op-sub > .op-li:last-child::after { content: ""; position: absolute; left: -16px; top: 18px; bottom: 0; width: 3px; background: #fff; }
