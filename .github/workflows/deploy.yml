@@ -1,5 +1,8 @@
-# Builds the app and publishes it to GitHub Pages on every push to main.
-# One-time setup: repo Settings → Pages → Source: "GitHub Actions".
+# Builds the app and publishes it on every push to main: to GitHub Pages, and to Cloudflare Pages
+# once that is set up.
+# GitHub Pages one-time setup: repo Settings → Pages → Source: "GitHub Actions".
+# Cloudflare Pages one-time setup: the CLOUDFLARE_API_TOKEN secret (a token allowed to edit Pages),
+# and the CLOUDFLARE_ACCOUNT_ID and CF_PAGES_PROJECT variables. Until they're set the step is skipped.
 # The brand files (name, logo, colours, server address) live in a separate private repo:
 # BRAND_REPO names it, BRAND_PATH is this app's folder in it, and the BRAND_TOKEN secret
 # (read-only access to that repo) reads it. Only that folder is fetched.
@@ -43,6 +46,16 @@ jobs:
       - run: npm run build
         env:
           REQUIRE_BRAND: "1"
+      - name: Publish to Cloudflare Pages
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          PROJECT: ${{ vars.CF_PAGES_PROJECT }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ] || [ -z "$PROJECT" ]; then
+            echo "Cloudflare Pages isn't set up for this repo; skipping."; exit 0
+          fi
+          npx --yes wrangler@4.172.1 pages deploy dist --project-name="$PROJECT" --branch=main --commit-dirty=true
       - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3.0.1
         with:
           path: dist
