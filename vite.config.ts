@@ -12,7 +12,7 @@ export default defineConfig({
     react(),
     {
       name: "brand-html",
-      transformIndexHtml: (html) => html.replaceAll("%WORDMARK%", brand.wordmark).replaceAll("%THEME_COLOR%", brand.themeColor),
+      transformIndexHtml: (html) => html.replaceAll("%APP_NAME%", brand.name).replaceAll("%WORDMARK%", brand.wordmark).replaceAll("%THEME_COLOR%", brand.themeColor),
     },
     VitePWA({
       registerType: "autoUpdate",
