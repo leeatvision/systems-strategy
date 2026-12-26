@@ -154,8 +154,11 @@ export function boxFor(n: MapNode): NodeBox {
 
 export type Direction = "RIGHT" | "DOWN";
 export interface Point { x: number; y: number }
+export interface Lane { label: string; top: number; height: number }
 export interface Laid {
   width: number; height: number;
+  /** Swimlanes, one per role, when they're on; the lane titles sit in a column this wide. */
+  lanes?: Lane[]; laneHeader?: number;
   nodes: (MapNode & NodeBox & { x: number; y: number })[];
   edges: (MapEdge & { points: Point[]; labelBox: { x: number; y: number; w: number; h: number } | null; back: boolean })[];
   crossings: number;
@@ -166,8 +169,14 @@ interface ElkOut { width: number; height: number; children: { id: string; x: num
   edges: { id: string; sections?: { startPoint: Point; endPoint: Point; bendPoints?: Point[] }[]; labels?: { x: number; y: number; width: number; height: number }[] }[] }
 let elk: Promise<Elk> | null = null;
 
-/** Lay a map out with ELK: layered, right-angle connectors, each shape's arrows meeting at its tips. */
-export async function layoutMap(nodes: MapNode[], edges: MapEdge[], dir: Direction): Promise<Laid> {
+export interface MapOptions { lanes?: boolean; wrap?: boolean }
+
+/**
+ * Lay a map out: ELK places the shapes in layers with right-angle connectors meeting each shape at its
+ * tips. With swimlanes, each role gets a horizontal lane; with wrapping, a long map breaks into rows.
+ */
+export async function layoutMap(nodes: MapNode[], edges: MapEdge[], dir: Direction, opts: MapOptions = {}): Promise<Laid> {
+  if (opts.lanes) return layoutLanes(nodes, edges);
   elk ??= import("elkjs/lib/elk.bundled.js").then((m) => new (m.default as unknown as new () => Elk)());
   const engine = await elk;
   const boxes = new Map(nodes.map((n) => [n.id, boxFor(n)]));
@@ -245,20 +254,277 @@ export async function layoutMap(nodes: MapNode[], edges: MapEdge[], dir: Directi
     };
   };
   const plain = finish(await attempt({}));
-  // A long workflow wraps into rows rather than one very wide line, if the rows come out clean:
-  // every connector inside the drawing, no new crossings, and narrower than before.
-  if (across && plain.width > 1500 && nodes.length > 6) {
-    const linear = !nodes.some((n) => n.kind === "decision") && nodes.every((n) => edges.filter((e) => e.to_node === n.id).length <= 1);
-    try {
-      const rows = finish(await attempt({
-        "elk.layered.wrapping.strategy": linear ? "SINGLE_EDGE" : "MULTI_EDGE", "elk.aspectRatio": "1.6",
-        "elk.layered.wrapping.additionalEdgeSpacing": "24",
-      }));
-      const inside = rows.edges.every((e) => e.points.length > 1 && e.points.every((p) => p.x >= -1 && p.y >= -1 && p.x <= rows.width + 1 && p.y <= rows.height + 1));
-      if (inside && rows.crossings <= plain.crossings && rows.width < plain.width * 0.8) return rows;
-    } catch { /* keep the single row */ }
-  }
+  if (opts.wrap && across) return wrapRows(plain);
   return plain;
+}
+
+// ─── Shared routing helpers ──────────────────────────────────────────────────
+
+/** Drop repeated points and points in the middle of a straight run. */
+function tidy(pts: Point[]): Point[] {
+  const out: Point[] = [];
+  for (const p of pts) {
+    const q = { x: Math.round(p.x * 10) / 10, y: Math.round(p.y * 10) / 10 };
+    const last = out[out.length - 1];
+    if (last && last.x === q.x && last.y === q.y) continue;
+    const prev = out[out.length - 2];
+    if (prev && last && ((prev.x === last.x && last.x === q.x) || (prev.y === last.y && last.y === q.y))) out[out.length - 1] = q;
+    else out.push(q);
+  }
+  return out;
+}
+const labelSize = (text: string) => ({ w: measure(text, FONT.edge, 600) + 10, h: FONT.edge * 1.3 + 4 });
+/** A branch label just past where the arrow leaves its shape. */
+function labelAt(e: MapEdge, p0: Point, side: "right" | "down" | "up") {
+  const text = (e.label ?? "").trim();
+  if (!text) return null;
+  const { w, h } = labelSize(text);
+  return side === "down" ? { x: p0.x + 5, y: p0.y + 3, w, h } : side === "up" ? { x: p0.x + 5, y: p0.y - h - 3, w, h } : { x: p0.x + 6, y: p0.y - h - 2, w, h };
+}
+
+// ─── Swimlanes ───────────────────────────────────────────────────────────────
+
+const NO_ROLE = "No role set";
+
+/**
+ * One horizontal lane per role, left to right. Steps keep their order along the flow (by longest path
+ * from the start); start, end and decision shapes sit in the lane of the step they connect to.
+ * Connectors run in the gaps between columns and in a clear strip along the top of each lane.
+ */
+function layoutLanes(nodes: MapNode[], edges: MapEdge[]): Laid {
+  const sorted = [...edges].sort((a, b) => a.sort_order - b.sort_order);
+  const outs = (id: string) => sorted.filter((e) => e.from_node === id);
+  // Flow order and loops (an arrow back to a shape still being walked is a loop).
+  const rank = new Map<string, number>(), back = new Set<string>(), state = new Map<string, number>();
+  const walk = (id: string) => {
+    state.set(id, 1); rank.set(id, rank.size);
+    for (const e of outs(id)) { const st = state.get(e.to_node); if (st === 1) back.add(e.id); else if (!st) walk(e.to_node); }
+    state.set(id, 2);
+  };
+  nodes.filter((n) => n.kind === "start").forEach((n) => walk(n.id));
+  nodes.forEach((n) => { if (!state.has(n.id)) walk(n.id); });
+  const fwd = sorted.filter((e) => !back.has(e.id));
+  // Columns: the longest path from the start.
+  const col = new Map(nodes.map((n) => [n.id, 0]));
+  for (let i = 0; i < nodes.length; i++) for (const e of fwd) col.set(e.to_node, Math.max(col.get(e.to_node)!, col.get(e.from_node)! + 1));
+  // Lanes: a step's own role; other shapes take the lane of a neighbour.
+  const lane = new Map<string, string>();
+  for (const n of nodes) if (n.role?.trim() && n.kind !== "start" && n.kind !== "end" && n.kind !== "decision") lane.set(n.id, n.role.trim());
+  for (let i = 0; i < nodes.length; i++) for (const n of nodes) {
+    if (lane.has(n.id)) continue;
+    const before = fwd.filter((e) => e.to_node === n.id).map((e) => lane.get(e.from_node)).find(Boolean);
+    const after = fwd.filter((e) => e.from_node === n.id).map((e) => lane.get(e.to_node)).find(Boolean);
+    const pick = n.kind === "start" ? after ?? before : before ?? after;
+    if (pick) lane.set(n.id, pick);
+  }
+  for (const n of nodes) if (!lane.has(n.id)) lane.set(n.id, NO_ROLE);
+  const byRank = [...nodes].sort((a, b) => rank.get(a.id)! - rank.get(b.id)!);
+  const laneNames = [...new Set(byRank.map((n) => lane.get(n.id)!))];
+
+  const boxes = new Map(nodes.map((n) => [n.id, boxFor(n)]));
+  const header = 136, colGap = 76, padTop = 34, padBottom = 30, vGap = 18;
+  const cols = Math.max(...[...col.values()], 0) + 1;
+  const colW = Array.from({ length: cols }, (_, c) => Math.max(60, ...nodes.filter((n) => col.get(n.id) === c).map((n) => boxes.get(n.id)!.w)));
+  const colLeft: number[] = [];
+  colW.forEach((_, c) => colLeft.push(c === 0 ? header + 28 : colLeft[c - 1] + colW[c - 1] + colGap));
+  // Lane heights: the tallest stack of shapes in any column.
+  const stack = (ln: string, c: number) => byRank.filter((n) => lane.get(n.id) === ln && col.get(n.id) === c);
+  const stackH = (ln: string, c: number) => stack(ln, c).reduce((h, n, i) => h + boxes.get(n.id)!.h + (i ? vGap : 0), 0);
+  const lanes: Lane[] = [];
+  let top = 0;
+  for (const ln of laneNames) {
+    const inner = Math.max(48, ...Array.from({ length: cols }, (_, c) => stackH(ln, c)));
+    lanes.push({ label: ln, top, height: padTop + inner + padBottom });
+    top += padTop + inner + padBottom;
+  }
+  const laneOf = (id: string) => laneNames.indexOf(lane.get(id)!);
+  const pos = new Map<string, { x: number; y: number }>();
+  laneNames.forEach((ln, li) => {
+    for (let c = 0; c < cols; c++) {
+      const list = stack(ln, c);
+      const inner = lanes[li].height - padTop - padBottom;
+      let y = lanes[li].top + padTop + (inner - stackH(ln, c)) / 2;
+      for (const n of list) {
+        const b = boxes.get(n.id)!;
+        pos.set(n.id, { x: colLeft[c] + (colW[c] - b.w) / 2, y });
+        y += b.h + vGap;
+      }
+    }
+  });
+
+  // Routing: each gap and each lane's top strip hands out parallel tracks, so connectors don't overlap.
+  const rightSlots = new Map<number, number>(), leftSlots = new Map<number, number>(), stripSlots = new Map<number, number>();
+  const take = (m: Map<number, number>, k: number) => { const v = m.get(k) ?? 0; m.set(k, v + 1); return v; };
+  const rightOf = (c: number) => colLeft[c] + colW[c] + 12 + (take(rightSlots, c) % 6) * 7;
+  const leftOf = (c: number) => colLeft[c] - 12 - (take(leftSlots, c) % 6) * 7;
+  const strip = (li: number) => lanes[li].top + 8 + (take(stripSlots, li) % 4) * 6;
+  const bottomSlots = new Map<number, number>();
+  const bottomStrip = (li: number) => lanes[li].top + lanes[li].height - 8 - (take(bottomSlots, li) % 4) * 6;
+  // A decision's branches each leave from the tip facing their target: up or down to another lane,
+  // straight on within the lane; extra branches take whichever tip is free.
+  const sideOf = new Map<string, "right" | "down" | "up">();
+  for (const n of nodes.filter((x) => x.kind === "decision")) {
+    const free = new Set<"right" | "down" | "up">(["right", "down", "up"]);
+    const list = outs(n.id);
+    const want = (e: MapEdge) => {
+      if (back.has(e.id)) return "down"; // loops leave from the bottom and come back underneath
+      const d = laneOf(e.to_node) - laneOf(n.id); return d > 0 ? "down" : d < 0 ? "up" : "right";
+    };
+    // Branches into the very next column choose first (they can go straight there), loops last.
+    const prio = (e: MapEdge) => (back.has(e.id) ? 2 : col.get(e.to_node) === col.get(n.id)! + 1 ? 0 : 1);
+    const later: MapEdge[] = [];
+    for (const e of [...list].sort((a, b) => prio(a) - prio(b))) { const w = want(e); if (free.has(w)) { sideOf.set(e.id, w); free.delete(w); } else later.push(e); }
+    for (const e of later) { const f = [...free][0] ?? "right"; sideOf.set(e.id, f); free.delete(f); }
+  }
+  // Arrows into the same step share its last track, so they join rather than cross.
+  const intoX = new Map<string, number>();
+  const trackInto = (id: string) => intoX.get(id) ?? intoX.set(id, leftOf(col.get(id)!)).get(id)!;
+  // Whether a route runs clear of every shape except its own two ends.
+  const clearPath = (pts: Point[], from: string, to: string) => pts.slice(1).every((b, i) => {
+    const a = pts[i];
+    return nodes.every((n) => {
+      if (n.id === from || n.id === to) return true;
+      const p = pos.get(n.id)!, bx = boxes.get(n.id)!;
+      return !(Math.max(a.x, b.x) > p.x - 6 && Math.min(a.x, b.x) < p.x + bx.w + 6 && Math.max(a.y, b.y) > p.y - 6 && Math.min(a.y, b.y) < p.y + bx.h + 6);
+    });
+  });
+
+  const laidEdges = sorted.map((e) => {
+    const S = { ...pos.get(e.from_node)!, ...boxes.get(e.from_node)! }, T = { ...pos.get(e.to_node)!, ...boxes.get(e.to_node)! };
+    const cS = col.get(e.from_node)!, cT = col.get(e.to_node)!, lS = laneOf(e.from_node), lT = laneOf(e.to_node);
+    const tIn = { x: T.x, y: T.y + T.h / 2 };
+    const side = sideOf.get(e.id) ?? "right";
+    const p0 = side === "right" ? { x: S.x + S.w, y: S.y + S.h / 2 } : side === "down" ? { x: S.x + S.w / 2, y: S.y + S.h } : { x: S.x + S.w / 2, y: S.y };
+    const isBack = back.has(e.id);
+    let pts: Point[] | null = null;
+    // A branch leaving from the top or bottom tip goes straight to the target's lane where that's clear.
+    if (side !== "right" && !isBack && cT > cS) {
+      const direct = [p0, { x: p0.x, y: tIn.y }, tIn];
+      const ahead = side === "down" ? tIn.y > p0.y + 12 : tIn.y < p0.y - 12;
+      if (ahead && cT === cS + 1 && clearPath(direct, e.from_node, e.to_node)) pts = direct;
+    }
+    // A loop runs back along the bottom of the lower lane.
+    if (!pts && isBack) {
+      const by = bottomStrip(Math.max(lS, lT)), lx = trackInto(e.to_node);
+      const viaTip = side === "down" ? [p0, { x: p0.x, y: by }, { x: lx, y: by }, { x: lx, y: tIn.y }, tIn] : null;
+      if (viaTip && clearPath(viaTip, e.from_node, e.to_node)) pts = viaTip;
+      else {
+        const cx = rightOf(cS);
+        const start = side === "right" ? [p0] : [p0, { x: p0.x, y: p0.y + (side === "down" ? 14 : -14) }];
+        pts = [...start, { x: cx, y: start[start.length - 1].y }, { x: cx, y: by }, { x: lx, y: by }, { x: lx, y: tIn.y }, tIn];
+      }
+    }
+    if (!pts) {
+      pts = [p0];
+      if (side !== "right") pts.push({ x: p0.x, y: p0.y + (side === "down" ? 14 : -14) });
+      const cx = rightOf(cS);
+      pts.push({ x: cx, y: pts[pts.length - 1].y });
+      if (!isBack && cT === cS + 1) {
+        pts.push({ x: cx, y: tIn.y });
+      } else {
+        // Across more than one column, or back for a loop: along the clear strip at the top of a lane.
+        const sy = strip(isBack ? Math.min(lS, lT) : lT);
+        const lx = trackInto(e.to_node);
+        pts.push({ x: cx, y: sy }, { x: lx, y: sy }, { x: lx, y: tIn.y });
+      }
+      pts.push(tIn);
+    }
+    return { ...e, points: tidy(pts), back: isBack, labelBox: labelAt(e, p0, side) };
+  });
+  const width = colLeft[cols - 1] + colW[cols - 1] + 40;
+  return {
+    width, height: top, lanes, laneHeader: header,
+    nodes: nodes.map((n) => ({ ...n, ...boxes.get(n.id)!, ...pos.get(n.id)! })),
+    edges: laidEdges,
+    crossings: countCrossings(laidEdges.map((e) => e.points)),
+  };
+}
+
+// ─── Wrapping into rows ──────────────────────────────────────────────────────
+
+/**
+ * A long left-to-right map cut into rows between its columns of shapes. Connectors inside a row keep
+ * their routes; one that goes on to a later row drops into the channel under its row, runs back to
+ * the left, and comes down into the next step. A loop to an earlier row goes up the left margin.
+ */
+function wrapRows(plain: Laid): Laid {
+  // Columns: shapes whose spans overlap left to right.
+  const spans = plain.nodes.map((n) => ({ a: n.x, b: n.x + n.w })).sort((p, q) => p.a - q.a);
+  const columns: { a: number; b: number }[] = [];
+  for (const sp of spans) {
+    const last = columns[columns.length - 1];
+    if (last && sp.a <= last.b + 1) last.b = Math.max(last.b, sp.b); else columns.push({ ...sp });
+  }
+  const target = Math.min(1300, Math.max(760, plain.width / Math.ceil(plain.width / 1150)));
+  const rows: { a: number; b: number }[] = [];
+  for (const c of columns) {
+    const r = rows[rows.length - 1];
+    if (r && c.b - r.a <= target) r.b = c.b; else rows.push({ ...c });
+  }
+  if (rows.length < 2) return plain;
+  const rowOf = (x: number) => Math.max(0, rows.findIndex((r) => x >= r.a - 1 && x <= r.b + 1));
+  const nodeRow = new Map(plain.nodes.map((n) => [n.id, rowOf(n.x)]));
+  const colOf = (x: number) => columns.find((c) => x >= c.a - 1 && x <= c.b + 1) ?? { a: x, b: x };
+
+  // How tall each row is (its shapes, and the connectors and labels that stay inside it).
+  const inside = plain.edges.filter((e) => nodeRow.get(e.from_node) === nodeRow.get(e.to_node));
+  const crossing = plain.edges.filter((e) => nodeRow.get(e.from_node) !== nodeRow.get(e.to_node));
+  const ext = rows.map(() => ({ top: Infinity, bottom: -Infinity }));
+  plain.nodes.forEach((n) => { const r = nodeRow.get(n.id)!; ext[r].top = Math.min(ext[r].top, n.y); ext[r].bottom = Math.max(ext[r].bottom, n.y + n.h); });
+  inside.forEach((e) => {
+    const r = nodeRow.get(e.from_node)!;
+    e.points.forEach((p) => { ext[r].top = Math.min(ext[r].top, p.y); ext[r].bottom = Math.max(ext[r].bottom, p.y); });
+    if (e.labelBox) { ext[r].top = Math.min(ext[r].top, e.labelBox.y); ext[r].bottom = Math.max(ext[r].bottom, e.labelBox.y + e.labelBox.h); }
+  });
+  // Each gap between rows gets a track per connector that runs through it.
+  const below = rows.map(() => 0);
+  crossing.forEach((e) => { const a = nodeRow.get(e.from_node)!, b = nodeRow.get(e.to_node)!; below[a]++; if (b < a) below[Math.max(0, b - 1)]++; });
+  const anyUp = crossing.some((e) => nodeRow.get(e.to_node)! < nodeRow.get(e.from_node)!);
+  const margin = 24 + (anyUp ? 8 * crossing.filter((e) => nodeRow.get(e.to_node)! < nodeRow.get(e.from_node)!).length : 0);
+  const topPad = 16 + (crossing.some((e) => nodeRow.get(e.to_node) === 0 && nodeRow.get(e.from_node)! > 0) ? 24 : 0);
+  const rowTop: number[] = [];
+  rows.forEach((_, r) => rowTop.push(r === 0 ? topPad : rowTop[r - 1] + (ext[r - 1].bottom - ext[r - 1].top) + 36 + below[r - 1] * 8));
+  const dx = rows.map((r) => margin - r.a), dy = rows.map((_, r) => rowTop[r] - ext[r].top);
+  const move = (p: Point, r: number) => ({ x: p.x + dx[r], y: p.y + dy[r] });
+
+  const nodes = plain.nodes.map((n) => { const r = nodeRow.get(n.id)!; return { ...n, x: n.x + dx[r], y: n.y + dy[r] }; });
+  const nodeById = new Map(nodes.map((n) => [n.id, n]));
+  // In each gap, loops take the upper tracks and onward connectors the ones below, so they don't cross.
+  const loopsAbove = rows.map(() => 0);
+  crossing.forEach((e) => { const a = nodeRow.get(e.from_node)!, b = nodeRow.get(e.to_node)!; if (b < a && b > 0) loopsAbove[b - 1]++; });
+  const used = rows.map((_, r) => loopsAbove[r]), loopUsed = rows.map(() => 0), marginUsed = { n: 0 };
+  const edges = plain.edges.map((e) => {
+    const a = nodeRow.get(e.from_node)!, b = nodeRow.get(e.to_node)!;
+    if (a === b) {
+      return { ...e, points: e.points.map((p) => move(p, a)), labelBox: e.labelBox ? { ...e.labelBox, ...move(e.labelBox, a) } : null };
+    }
+    const S = nodeById.get(e.from_node)!, T = nodeById.get(e.to_node)!;
+    const p0 = move(e.points[0], a), pEnd = move(e.points[e.points.length - 1], b);
+    const sCol = colOf(e.points[0].x - 1), tCol = colOf(e.points[e.points.length - 1].x + 1);
+    const out = sCol.b + dx[a] + 12 + (used[a] % 5) * 7;
+    const chan = (r: number) => rowTop[r] + (ext[r].bottom - ext[r].top) + 18 + (used[r]++) * 8;
+    const into = tCol.a + dx[b] - 14 - (used[b] % 5) * 6;
+    const side: "right" | "down" | "up" = Math.abs(p0.x - (S.x + S.w)) < 2 ? "right" : p0.y > S.y + S.h / 2 ? "down" : "up";
+    const pts: Point[] = [p0];
+    if (side !== "right") pts.push({ x: p0.x, y: p0.y + (side === "down" ? 14 : -14) });
+    pts.push({ x: out, y: pts[pts.length - 1].y });
+    const below0 = chan(a);
+    pts.push({ x: out, y: below0 });
+    if (b > a) {
+      pts.push({ x: into, y: below0 });
+    } else {
+      // Back to an earlier row: along the left margin, then across the gap above that row.
+      const mx = 10 + (marginUsed.n++) * 8;
+      const above = b === 0 ? topPad - 12 : rowTop[b - 1] + (ext[b - 1].bottom - ext[b - 1].top) + 18 + (loopUsed[b - 1]++) * 8;
+      pts.push({ x: mx, y: below0 }, { x: mx, y: above }, { x: into, y: above });
+    }
+    pts.push({ x: into, y: pEnd.y }, pEnd);
+    void T;
+    return { ...e, points: tidy(pts), labelBox: labelAt(e, p0, side) };
+  });
+  const width = Math.max(...nodes.map((n) => n.x + n.w), ...edges.flatMap((e) => e.points.map((p) => p.x))) + 24;
+  const height = Math.max(...nodes.map((n) => n.y + n.h), ...edges.flatMap((e) => e.points.map((p) => p.y))) + 20;
+  return { width, height, nodes, edges, crossings: countCrossings(edges.map((e) => e.points)) };
 }
 
 /** Places where two connectors cross (meeting at a shared shape doesn't count). */

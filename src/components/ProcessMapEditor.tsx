@@ -18,7 +18,11 @@ type Sel = { node?: string; edge?: string; insert?: string } | null;
  * A process as a flowchart: drawn left to right (top to bottom on a narrow screen), edited by tapping
  * shapes, arrows and the + on an arrow. Layout is automatic, so every map follows the same conventions.
  */
-export function ProcessMapEditor({ processId, title, subtitle, onChanged }: { processId: string; title: string; subtitle: string; onChanged?: () => void }) {
+export function ProcessMapEditor({ processId, title, subtitle, options, onOptions, onChanged }: {
+  processId: string; title: string; subtitle: string; onChanged?: () => void;
+  /** Saved with the process: swimlanes by role, and wrapping a long map into rows. */
+  options: { lanes: boolean; wrap: boolean }; onOptions: (change: { map_lanes?: boolean; map_wrap?: boolean }) => void;
+}) {
   const { company, canEdit } = useMe();
   const [nodes, setNodes] = useState<MapNode[] | null>(null);
   const [edges, setEdges] = useState<MapEdge[]>([]);
@@ -54,14 +58,19 @@ export function ProcessMapEditor({ processId, title, subtitle, onChanged }: { pr
   useEffect(() => {
     if (!nodes?.length) { setLaid(null); return; }
     let live = true;
-    (document.fonts?.ready ?? Promise.resolve()).then(() => layoutMap(nodes, edges, dir)).then((l) => { if (live) setLaid(l); })
+    // Swimlanes always run left to right; rows apply to a left-to-right map.
+    (document.fonts?.ready ?? Promise.resolve())
+      .then(() => layoutMap(nodes, edges, options.lanes ? "RIGHT" : dir, { lanes: options.lanes, wrap: options.wrap && !options.lanes && dir === "RIGHT" }))
+      .then((l) => { if (live) setLaid(l); })
       .catch((err) => setError(`The map couldn't be laid out: ${String(err?.message ?? err)}`));
     return () => { live = false; };
-  }, [nodes, edges, dir]);
+  }, [nodes, edges, dir, options.lanes, options.wrap]);
+  const roles = new Set((nodes ?? []).map((n) => n.role?.trim()).filter(Boolean)).size;
 
   const issues = useMemo(() => (nodes ? checkMap(nodes, edges) : []), [nodes, edges]);
-  const errors = issues.filter((i) => i.level === "error").length + (laid?.crossings ? 1 : 0);
-  const warnings = issues.filter((i) => i.level === "warn").length;
+  // Crossing connectors come from the layout, not a mistake in the process: worth a look, not a fix.
+  const errors = issues.filter((i) => i.level === "error").length;
+  const warnings = issues.filter((i) => i.level === "warn").length + (laid?.crossings ? 1 : 0);
 
   const run = async (...qs: PromiseLike<{ error: unknown }>[]) => {
     for (const q of qs) { const { error } = await q; if (error) { setError(friendlyError(error)); await load(); return false; } }
@@ -176,13 +185,27 @@ export function ProcessMapEditor({ processId, title, subtitle, onChanged }: { pr
           { label: "Export as PNG", icon: <Download size={16} />, onSelect: () => { const s = svgEl(); if (s) downloadPng(s, title, subtitle).catch((e) => setError(String(e.message))); } },
         ]} />}
       </div>
+      {nodes.length > 0 && (
+        <div className="row pm-options no-print">
+          <label className="pm-switch" title="A lane for each role, left to right">
+            <input type="checkbox" checked={options.lanes} disabled={!canEdit} onChange={(e) => onOptions({ map_lanes: e.target.checked })} />
+            <span>Swimlanes</span>
+          </label>
+          <label className="pm-switch" title={options.lanes ? "Rows aren't used with swimlanes" : "Break a long map into rows"}>
+            <input type="checkbox" checked={options.wrap} disabled={!canEdit || options.lanes} onChange={(e) => onOptions({ map_wrap: e.target.checked })} />
+            <span>Wrap into rows</span>
+          </label>
+          {options.lanes && roles === 0 && <span className="small muted">Set who does each step to fill the lanes.</span>}
+          {options.wrap && !options.lanes && dir === "DOWN" && <span className="small muted">Rows apply on wider screens.</span>}
+        </div>
+      )}
       {error && <p className="error">{error}</p>}
 
       {showChecks && (
         <div className="card card-pad pm-checks no-print">
           <ul className="pm-issues">
             {laid && (laid.crossings
-              ? <li className="pm-err"><AlertTriangle size={14} />{laid.crossings} connector crossing{laid.crossings === 1 ? "" : "s"}; try reordering branches or splitting the process.</li>
+              ? <li className="pm-warn"><span className="pm-dot" />{laid.crossings} connector crossing{laid.crossings === 1 ? "" : "s"}; try another layout (swimlanes or rows on or off), reordering branches, or splitting the process.</li>
               : <li className="pm-ok"><CheckCircle2 size={14} />No crossing connectors.</li>)}
             {issues.length === 0 && <li className="pm-ok"><CheckCircle2 size={14} />Logic, labels, branches and wording all check out.</li>}
             {issues.map((i, k) => (
@@ -207,7 +230,7 @@ export function ProcessMapEditor({ processId, title, subtitle, onChanged }: { pr
             {canEdit && <button type="button" className="btn btn-primary edit-only" style={{ alignSelf: "flex-start" }} onClick={async () => { await startMap(); setEditing(true); }}><GitBranch size={16} />Start the map</button>}
           </div>
         ) : laid ? (
-          <ZoomView refitKey={`${dir}:${nodes.length}:${edges.length}:${laid.width}x${laid.height}`} minFit={0.6} snug>
+          <ZoomView refitKey={`${dir}:${options.lanes}:${options.wrap}:${nodes.length}:${edges.length}:${laid.width}x${laid.height}`} minFit={0.6} snug>
             <ProcessMap laid={laid} label={`Process map: ${title}`} editing={editing} selected={sel}
               onNode={(id) => setSel({ node: id })} onEdge={(id) => setSel({ edge: id })} onInsert={(id) => setSel({ insert: id })} />
           </ZoomView>

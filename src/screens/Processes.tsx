@@ -17,6 +17,7 @@ import { ProcessMapEditor } from "../components/ProcessMapEditor";
 export interface Process {
   id: string; company_id: string; owner_member_id: string | null; title: string; description: string | null;
   status: "draft" | "live"; followed_by_all: number | null; reviewed_on: string | null; sort_order: number;
+  map_lanes: boolean; map_wrap: boolean;
   deleted_at: string | null; created_at: string; updated_at: string;
 }
 
@@ -181,7 +182,7 @@ export function ProcessDetail() {
       </div>
       {error && <p className="error">{error}</p>}
 
-      <ProcessMapEditor processId={p.id} title={p.title}
+      <ProcessMapEditor processId={p.id} title={p.title} options={{ lanes: p.map_lanes, wrap: p.map_wrap }} onOptions={(c) => patch(c)}
         subtitle={[owner ? `Owner: ${fullName(owner)}` : null, STATUS_LABEL[p.status], `Updated ${fmtDay(p.updated_at.slice(0, 10), true)}`].filter(Boolean).join(" · ")}
         onChanged={() => setHistoryKey((k) => k + 1)} />
 

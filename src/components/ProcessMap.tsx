@@ -1,4 +1,4 @@
-import { FONT, type Laid, type Point } from "../lib/processMap";
+import { FONT, wrap, type Laid, type Point } from "../lib/processMap";
 
 /** An orthogonal path with softly rounded corners. */
 function pathOf(pts: Point[], r = 6): string {
@@ -48,6 +48,22 @@ export function ProcessMap({ laid, selected, editing, onNode, onEdge, onInsert, 
         </marker>
       </defs>
       <rect className="pm-paper" x="0" y="0" width={laid.width} height={laid.height} style={{ fill: V("paper") }} />
+
+      {laid.lanes?.map((ln, i) => {
+        const lines = wrap(ln.label, (laid.laneHeader ?? 136) - 24, FONT.label, 600);
+        const lh = FONT.label * FONT.lineH;
+        return (
+          <g key={`lane-${i}`} className="pm-lane">
+            <rect x="0" y={ln.top} width={laid.laneHeader} height={ln.height} style={{ fill: V("card") }} />
+            {i > 0 && <line x1="0" x2={laid.width} y1={ln.top} y2={ln.top} style={{ stroke: V("rule"), strokeWidth: 1 }} />}
+            {lines.map((t, k) => (
+              <text key={k} x="14" y={ln.top + ln.height / 2 - ((lines.length - 1) * lh) / 2 + k * lh} dominantBaseline="central"
+                style={{ fill: V("ink"), fontSize: FONT.label, fontWeight: 600 }}>{t}</text>
+            ))}
+          </g>
+        );
+      })}
+      {laid.lanes && <line x1={laid.laneHeader} x2={laid.laneHeader} y1="0" y2={laid.height} style={{ stroke: V("rule"), strokeWidth: 1 }} />}
 
       {laid.edges.map((e) => {
         const sel = selected?.edge === e.id;

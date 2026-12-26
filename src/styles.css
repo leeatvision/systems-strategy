@@ -1165,3 +1165,10 @@ html[data-readonly] .menu-trigger, html[data-readonly] .rate-btn, html[data-read
   .pm-section .zoom-canvas > svg.pm { width: 100%; height: auto; max-height: 6.4in; }
 }
 .process-page .goal-summary, .process-page > .folds { max-width: 760px; }
+.pm-options { gap: 16px; flex-wrap: wrap; }
+.pm-switch { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; cursor: pointer; }
+.pm-switch input { appearance: none; width: 34px; height: 20px; border-radius: 10px; background: var(--color-border-strong); position: relative; cursor: pointer; transition: background 120ms; margin: 0; flex: none; }
+.pm-switch input::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: left 120ms; }
+.pm-switch input:checked { background: var(--brand-600, var(--brand-500)); }
+.pm-switch input:checked::after { left: 16px; }
+.pm-switch input:disabled { opacity: .5; cursor: default; }
