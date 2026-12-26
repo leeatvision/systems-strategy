@@ -9,7 +9,13 @@ const clamp = (s: number) => Math.min(MAX, Math.max(MIN, s));
  * + / − / Fit to zoom and a drag to move around. Taps and buttons inside still work: a press only becomes
  * a pan once it moves a few pixels, and drag handles or form controls inside are left alone.
  */
-export function ZoomView({ children, refitKey }: { children: ReactNode; refitKey?: unknown }) {
+export function ZoomView({ children, refitKey, minFit, snug }: {
+  children: ReactNode; refitKey?: unknown;
+  /** Never fit smaller than this; a wider drawing opens at this size from its left edge, to scroll along. */
+  minFit?: number;
+  /** Fit to the width only, and make the window just tall enough for the drawing (up to the screen). */
+  snug?: boolean;
+}) {
   const view = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLDivElement>(null);
   const [t, setT] = useState({ x: 0, y: 0, s: 1 });
@@ -33,9 +39,17 @@ export function ZoomView({ children, refitKey }: { children: ReactNode; refitKey
     const w = c.scrollWidth, h = c.scrollHeight;
     const vw = v.clientWidth, vh = v.clientHeight;
     if (!w || !h || !vw || !vh) return;
-    const s = clamp(Math.min((vw - 24) / w, (vh - 24) / h, 1));
-    setT({ s, x: (vw - w * s) / 2, y: Math.max(12, (vh - h * s) / 2) });
-  }, []);
+    let s = clamp(Math.min((vw - 24) / w, snug ? 1 : (vh - 24) / h, 1));
+    const cramped = !!minFit && s < minFit;
+    if (cramped) s = minFit!;
+    if (snug) {
+      const page = v.closest(".content");
+      const bottom = page ? parseFloat(getComputedStyle(page).paddingBottom) || 0 : 0;
+      const room = Math.max(320, Math.floor(window.innerHeight - v.getBoundingClientRect().top - bottom - 2));
+      setHeight(Math.min(room, Math.ceil(h * s + 24 + 56)));
+    }
+    setT({ s, x: cramped ? 12 : (vw - w * s) / 2, y: snug ? 12 : Math.max(12, (vh - h * s) / 2) });
+  }, [minFit, snug]);
 
   useLayoutEffect(() => { size(); }, [size]);
   useEffect(() => {

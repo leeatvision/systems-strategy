@@ -1130,3 +1130,38 @@ html[data-readonly] .menu-trigger, html[data-readonly] .rate-btn, html[data-read
 }
 /* The list's connecting line stops at each group's last position. */
 .op-sub > .op-li:last-child::after { content: ""; position: absolute; left: -16px; top: 18px; bottom: 0; width: 3px; background: #fff; }
+
+/* Process maps. Neutral settings; a brand sets its own colours and fonts in its brand.css. */
+:root {
+  --pm-ink: #222628; --pm-on-ink: #ffffff; --pm-card: #ffffff; --pm-paper: #fafafa; --pm-rule: #e0e0e0; --pm-muted: #6b6f70;
+  --pm-accent: var(--brand-500); --pm-accent-ink: var(--brand-700); --pm-tint: var(--brand-50);
+  --pm-font: var(--font); --pm-mono: var(--font-mono);
+}
+.pm-box .zoom-view { background: var(--pm-paper); }
+.pm text { user-select: none; }
+.pm .pm-insert circle { transition: r 120ms ease; }
+.pm .pm-insert:hover circle { r: 11; }
+.btn-danger-ghost { color: var(--color-danger); background: none; border-color: transparent; }
+.pm-checks { padding: 12px 14px; }
+.pm-issues { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 13.5px; }
+.pm-issues li { display: flex; gap: 8px; align-items: flex-start; }
+.pm-issues li svg { flex: none; margin-top: 2px; }
+.pm-issues .pm-err { color: var(--color-danger); }
+.pm-issues .pm-ok { color: var(--brand-700); }
+.pm-issues .pm-warn { color: var(--color-fg-secondary); }
+.pm-issues .link-btn { color: inherit; text-align: left; }
+.pm-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--color-fg-muted); margin: 7px 4px 0; flex: none; }
+.pm-hint { display: block; font-size: 12px; color: var(--color-warn-fg, #8a5a00); margin-top: 2px; font-weight: 400; }
+.pm-mono { font-family: var(--pm-mono); }
+.pm-insert-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 10px; }
+.pm-branch { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; text-align: left; background: var(--color-bg-subtle); border: 1px solid var(--color-border); border-radius: var(--radius-sm); padding: 8px 10px; cursor: pointer; color: var(--color-fg); font: inherit; }
+.pm-ex-badge { background: var(--pm-tint); color: var(--pm-accent-ink); }
+.pm-read { margin: 0; display: flex; flex-direction: column; gap: 8px; }
+.pm-read dt { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--color-fg-muted); }
+.pm-read dd { margin: 0; }
+.pm-outline { margin: 8px 0 0; padding-left: 22px; display: flex; flex-direction: column; gap: 6px; font-size: 14px; }
+@media print {
+  .pm-section .zoom-view { border: 0; background: none; }
+  .pm-section .zoom-canvas > svg.pm { width: 100%; height: auto; max-height: 6.4in; }
+}
+.process-page .goal-summary, .process-page > .folds { max-width: 760px; }

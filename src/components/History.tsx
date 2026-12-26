@@ -23,14 +23,16 @@ const LABELS: Record<string, string> = {
   solved_at: "resolved date", completed_at: "completed date", kind: "kind",
   activity: "activity", due_on: "date", completed_on: "done date", sort_order: "order",
   followed_by_all: "followed by all", reviewed_on: "review date", details: "details",
+  label: "label", role: "role", system: "system", optional: "optional", to_node: "where it goes", from_node: "where it starts", exception: "exception path",
 };
 const IGNORE = new Set(["updated_at", "created_at", "entered_at"]);
 const MAIN = new Set(["ss_goals", "ss_todos", "ss_issues", "ss_headlines", "ss_processes"]);
 
 function describe(r: LogRow): string {
   const child = !MAIN.has(r.table_name);
-  const what = child ? "step" : "item";
-  const name = String((r.new_row ?? r.old_row)?.activity ?? (r.new_row ?? r.old_row)?.title ?? "").slice(0, 60);
+  const what = r.table_name === "ss_process_edges" ? "arrow" : child ? "step" : "item";
+  const row = r.new_row ?? r.old_row;
+  const name = String(row?.activity ?? row?.title ?? row?.label ?? "").slice(0, 60);
   if (r.action === "insert") return child ? `added ${what}${name ? ` "${name}"` : ""}` : "created it";
   if (r.action === "delete") return child ? `removed ${what}${name ? ` "${name}"` : ""}` : "deleted it permanently";
   const changed = Object.keys(r.new_row ?? {}).filter((k) => !IGNORE.has(k) &&
