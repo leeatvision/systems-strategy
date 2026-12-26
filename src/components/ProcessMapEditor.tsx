@@ -8,6 +8,7 @@ import {
   type Direction, type Issue, type Laid, type MapEdge, type MapNode, type NodeKind,
 } from "../lib/processMap";
 import { ProcessMap, downloadPng, downloadSvg } from "./ProcessMap";
+import { mapToText, previewRows, textToMap, type Parsed } from "../lib/processText";
 import { ZoomView } from "./ZoomView";
 import { Sheet } from "./Sheet";
 import { Menu } from "./ui";
@@ -31,8 +32,12 @@ export function ProcessMapEditor({ processId, title, subtitle, options, onOption
   const [editing, setEditing] = useState(false);
   const [sel, setSel] = useState<Sel>(null);
   const [showChecks, setShowChecks] = useState(false);
+  // Visual (tap the map) or text (type an outline); remembered on this device.
+  const [mode, setModeState] = useState<"visual" | "text">(() => { try { return localStorage.getItem("ss.processMode") === "text" ? "text" : "visual"; } catch { return "visual"; } });
+  const setMode = (m: "visual" | "text") => { setModeState(m); setEditing(false); setSel(null); try { localStorage.setItem("ss.processMode", m); } catch { /* private mode */ } };
   const [error, setError] = useState("");
   const box = useRef<HTMLDivElement>(null);
+  const section = useRef<HTMLElement>(null);
 
   const load = useCallback(async () => {
     const [{ data: n }, { data: e }] = await Promise.all([
@@ -46,7 +51,8 @@ export function ProcessMapEditor({ processId, title, subtitle, options, onOption
 
   // Left to right on wide screens; top to bottom when there isn't room.
   useEffect(() => {
-    const el = box.current;
+    // Measured on the whole section, which is visible in both views.
+    const el = section.current;
     if (!el) return;
     const fit = () => setDir(el.clientWidth < 640 ? "DOWN" : "RIGHT");
     fit();
@@ -137,6 +143,38 @@ export function ProcessMapEditor({ processId, title, subtitle, options, onOption
     await run(...qs);
   };
 
+  /** Save an outline as the map: steps with the same label keep their notes; the arrows are rebuilt. */
+  const saveText = async (p: Parsed) => {
+    const old = [...(nodes ?? [])];
+    const group = (k: NodeKind) => (k === "start" || k === "end" ? k : "step");
+    const idFor = new Map<string, string>();
+    const updates: PromiseLike<{ error: unknown }>[] = [], inserts: Record<string, unknown>[] = [];
+    p.nodes.forEach((n, i) => {
+      const hit = old.findIndex((o) => group(o.kind) === group(n.kind) && o.label.trim().toLowerCase() === n.label.trim().toLowerCase());
+      const fields = { kind: n.kind, label: n.label, role: n.role, system: n.system, optional: n.optional, sort_order: i };
+      if (hit >= 0) {
+        const o = old.splice(hit, 1)[0];
+        idFor.set(n.key, o.id);
+        if (o.kind !== n.kind || o.label !== n.label || (o.role ?? null) !== n.role || (o.system ?? null) !== n.system || o.optional !== n.optional || o.sort_order !== i)
+          updates.push(supabase.from("ss_process_nodes").update(fields).eq("id", o.id));
+      } else {
+        const id = crypto.randomUUID();
+        idFor.set(n.key, id);
+        inserts.push({ id, company_id: company.id, process_id: processId, ...fields });
+      }
+    });
+    const ok = await run(
+      supabase.from("ss_process_edges").delete().eq("process_id", processId),
+      ...(old.length ? [supabase.from("ss_process_nodes").delete().in("id", old.map((o) => o.id))] : []),
+      ...updates,
+      ...(inserts.length ? [supabase.from("ss_process_nodes").insert(inserts)] : []),
+      ...(p.edges.length ? [supabase.from("ss_process_edges").insert(p.edges.map((e) => ({
+        company_id: company.id, process_id: processId, from_node: idFor.get(e.from), to_node: idFor.get(e.to), label: e.label, exception: e.exception, sort_order: e.order,
+      })))] : []),
+    );
+    return ok;
+  };
+
   /** Shapes no longer reachable from the start (left over after a removal). */
   const orphans = useMemo(() => {
     if (!nodes) return [];
@@ -164,9 +202,15 @@ export function ProcessMapEditor({ processId, title, subtitle, options, onOption
   const selEdge = sel?.edge ? edges.find((e) => e.id === sel.edge) : undefined;
 
   return (
-    <section className="stack pm-section" style={{ gap: 8 }}>
+    <section ref={section} className="stack pm-section" style={{ gap: 8 }}>
       <div className="row no-print" style={{ gap: 8, flexWrap: "wrap" }}>
         <h2 className="steps-head" style={{ margin: 0 }}>Process map</h2>
+        {nodes.length > 0 && (
+          <span className="seg seg-text" role="group" aria-label="How to edit">
+            <button type="button" className={mode === "visual" ? "on" : ""} aria-pressed={mode === "visual"} onClick={() => setMode("visual")}>Visual</button>
+            <button type="button" className={mode === "text" ? "on" : ""} aria-pressed={mode === "text"} onClick={() => setMode("text")}>Text</button>
+          </span>
+        )}
         <span className="spacer" />
         {nodes.length > 0 && (
           <button type="button" className={`btn btn-sm ${errors ? "btn-danger-ghost" : "btn-ghost"}`} onClick={() => setShowChecks(!showChecks)} aria-expanded={showChecks}>
@@ -174,7 +218,7 @@ export function ProcessMapEditor({ processId, title, subtitle, options, onOption
             {errors ? `${errors} to fix` : warnings ? `${warnings} to review` : "Map checks pass"}
           </button>
         )}
-        {nodes.length > 0 && canEdit && (
+        {nodes.length > 0 && canEdit && mode === "visual" && (
           <button type="button" className={`btn btn-sm ${editing ? "btn-primary" : ""} edit-only`} onClick={() => { setEditing(!editing); setSel(null); }}>
             {editing ? "Done editing" : <><Pencil size={16} />Edit map</>}
           </button>
@@ -223,7 +267,10 @@ export function ProcessMapEditor({ processId, title, subtitle, options, onOption
         </div>
       )}
 
-      <div ref={box} className="pm-box">
+      {mode === "text" && nodes.length > 0 && (
+        <TextPane key={`${processId}`} nodes={nodes} edges={edges} processId={processId} canEdit={canEdit} title={title} dir={dir} options={options} onSave={saveText} />
+      )}
+      <div ref={box} className={`pm-box${mode === "text" && nodes.length > 0 ? " pm-hidden-on-screen" : ""}`}>
         {nodes.length === 0 ? (
           <div className="card card-pad stack" style={{ gap: 8 }}>
             <p className="small muted" style={{ margin: 0 }}>Map the process as a flowchart: a start, the steps in order, decisions with their branches, and an end.</p>
@@ -257,7 +304,6 @@ export function ProcessMapEditor({ processId, title, subtitle, options, onOption
         onRemove={() => { setSel(null); run(supabase.from("ss_process_edges").delete().eq("id", selEdge.id)); }}
         onNewEnd={async () => { const n = await newNode("end", "End"); if (n) await run(supabase.from("ss_process_edges").update({ to_node: n.id }).eq("id", selEdge.id)); }} />}
 
-      <Outline nodes={nodes} edges={edges} />
     </section>
   );
 }
@@ -404,41 +450,86 @@ function EdgeSheet({ edge, nodes, edges, editable, onClose, onSave, onInsert, on
   );
 }
 
-/** The map as text, in flow order: for reading on a phone, screen readers, and a quick logic check. */
-function Outline({ nodes, edges }: { nodes: MapNode[]; edges: MapEdge[] }) {
-  const [open, setOpen] = useState(false);
-  if (nodes.length < 2) return null;
-  const start = nodes.find((n) => n.kind === "start");
-  const order: MapNode[] = [];
-  const seen = new Set<string>();
-  const queue = start ? [start.id] : [];
-  while (queue.length) {
-    const id = queue.shift()!;
-    if (seen.has(id)) continue;
-    seen.add(id);
-    const n = nodes.find((x) => x.id === id);
-    if (n) order.push(n);
-    edges.filter((e) => e.from_node === id).sort((a, b) => a.sort_order - b.sort_order).forEach((e) => queue.push(e.to_node));
+/**
+ * Text mode: the map as an indented outline to type into, with a live preview of the map and its
+ * checks underneath. Saving turns the outline into the map.
+ */
+function TextPane({ nodes, edges, processId, canEdit, title, dir, options, onSave }: {
+  nodes: MapNode[]; edges: MapEdge[]; processId: string; canEdit: boolean; title: string; dir: Direction;
+  options: { lanes: boolean; wrap: boolean }; onSave: (p: Parsed) => Promise<boolean>;
+}) {
+  const saved = useMemo(() => mapToText(nodes, edges), [nodes, edges]);
+  const [text, setText] = useState(saved);
+  const [busy, setBusy] = useState(false);
+  const [help, setHelp] = useState(false);
+  const dirty = text !== saved;
+  // While nothing's been typed, follow the saved map (it may change elsewhere).
+  useEffect(() => { if (!dirty) setText(saved); }, [saved]); // eslint-disable-line react-hooks/exhaustive-deps
+  const parsed = useMemo(() => textToMap(text), [text]);
+  const rows = useMemo(() => previewRows(parsed, processId), [parsed, processId]);
+  const checks = useMemo(() => checkMap(rows.nodes, rows.edges), [rows]);
+  const [laid, setLaid] = useState<Laid | null>(null);
+  useEffect(() => {
+    let live = true;
+    const t = setTimeout(() => {
+      if (!rows.nodes.length) { setLaid(null); return; }
+      layoutMap(rows.nodes, rows.edges, options.lanes ? "RIGHT" : dir, { lanes: options.lanes, wrap: options.wrap && !options.lanes && dir === "RIGHT" })
+        .then((l) => { if (live) setLaid(l); }).catch(() => { if (live) setLaid(null); });
+    }, 300);
+    return () => { live = false; clearTimeout(t); };
+  }, [rows, dir, options.lanes, options.wrap]);
+  const rowsCount = Math.min(30, Math.max(10, text.split("\n").length + 1));
+  const errs = checks.filter((c) => c.level === "error");
+
+  if (!canEdit) {
+    return <pre className="pm-text pm-text-read">{saved}</pre>;
   }
-  nodes.forEach((n) => { if (!seen.has(n.id)) order.push(n); });
-  const name = (id: string) => { const n = nodes.find((x) => x.id === id); return n ? n.label.trim() || `untitled ${KIND_LABEL[n.kind].toLowerCase()}` : "?"; };
   return (
-    <div className="no-print">
-      <button type="button" className="link-btn small" onClick={() => setOpen(!open)} aria-expanded={open}>{open ? "Hide" : "Show"} the map as text</button>
-      {open && (
-        <ol className="pm-outline">
-          {order.map((n) => {
-            const out = edges.filter((e) => e.from_node === n.id).sort((a, b) => a.sort_order - b.sort_order);
-            return (
-              <li key={n.id}>
-                <strong>{n.label.trim() || `Untitled ${KIND_LABEL[n.kind].toLowerCase()}`}</strong>
-                <span className="muted"> · {KIND_LABEL[n.kind]}{n.role ? `, ${n.role}` : ""}{n.system ? `, ${n.system}` : ""}{n.optional ? ", optional" : ""}</span>
-                {out.length > 0 && <div className="small">{out.map((e) => `${e.label ? `${e.label}: ` : "Then: "}${name(e.to_node)}${e.exception ? " (exception)" : ""}`).join("; ")}</div>}
-              </li>
-            );
-          })}
-        </ol>
+    <div className="stack" style={{ gap: 8 }}>
+      <textarea className="input pm-text" rows={rowsCount} spellCheck value={text} onChange={(e) => setText(e.target.value)} aria-label={`${title} as text`} />
+      <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+        <button type="button" className="btn btn-primary btn-sm" disabled={!dirty || busy || parsed.errors.length > 0}
+          onClick={async () => { setBusy(true); await onSave(parsed); setBusy(false); }}>{busy ? "Saving…" : "Save the map"}</button>
+        {dirty && <button type="button" className="btn btn-sm btn-ghost" onClick={() => setText(saved)}>Undo my changes</button>}
+        <span className="spacer" />
+        <button type="button" className="link-btn small" onClick={() => setHelp(!help)} aria-expanded={help}>{help ? "Hide" : "How to write it"}</button>
+      </div>
+      {help && (
+        <div className="card card-pad small pm-text-help">
+          <p>One line per step, in order. Indent a decision's branches under it.</p>
+          <pre className="pm-text pm-text-read">{`Start: Customer asks for a quote
+Log the request [Office manager] (CRM)
+Site visit needed?
+  Yes:
+    Visit the site [Project manager]
+  No: continue
+Send the quote {document}
+Customer accepts?
+  Yes: End: Job scheduled
+  No {exception}: go to Send the quote`}</pre>
+          <ul>
+            <li><code>[ ]</code> who does it; <code>( )</code> the system used.</li>
+            <li><code>{"{document}"}</code>, <code>{"{data}"}</code> or <code>{"{optional}"}</code> after a step; <code>{"{exception}"}</code> after a branch label.</li>
+            <li>A line ending in <code>?</code> is a decision. Each branch is <code>Label:</code> with its steps on the same line or indented below.</li>
+            <li><code>continue</code> rejoins the flow after the decision; <code>go to</code> and a step's label jumps there (a loop, or further on); <code>End:</code> ends.</li>
+            <li>Notes on a step are kept when its label stays the same. Lines starting with <code>#</code> are ignored.</li>
+          </ul>
+        </div>
       )}
+      {(parsed.errors.length > 0 || dirty) && (
+        <ul className="pm-issues">
+          {parsed.errors.map((e, i) => <li key={i} className="pm-err"><AlertTriangle size={14} />{e.line ? `Line ${e.line}: ` : ""}{e.text}</li>)}
+          {parsed.errors.length === 0 && errs.map((e, i) => <li key={`c${i}`} className="pm-err"><AlertTriangle size={14} />{e.text}</li>)}
+          {parsed.errors.length === 0 && !errs.length && dirty && <li className="pm-ok"><CheckCircle2 size={14} />Ready to save. The preview below is what the map will look like.</li>}
+        </ul>
+      )}
+      <div className="pm-box">
+        {laid ? (
+          <ZoomView refitKey={`${laid.width}x${laid.height}:${rows.nodes.length}`} minFit={0.6} snug>
+            <ProcessMap laid={laid} label={`Preview of ${title}`} />
+          </ZoomView>
+        ) : <p className="small muted">The preview appears here.</p>}
+      </div>
     </div>
   );
 }
