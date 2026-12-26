@@ -25,7 +25,7 @@ export function ProcessMapEditor({ processId, title, subtitle, options, onOption
   /** Saved with the process: swimlanes by role, and wrapping a long map into rows. */
   options: { lanes: boolean; wrap: boolean }; onOptions: (change: { map_lanes?: boolean; map_wrap?: boolean }) => void;
 }) {
-  const { company, canEdit } = useMe();
+  const { canEdit } = useMe();
   const [nodes, setNodes] = useState<MapNode[] | null>(null);
   const [edges, setEdges] = useState<MapEdge[]>([]);
   const [laid, setLaid] = useState<Laid | null>(null);
@@ -83,51 +83,62 @@ export function ProcessMapEditor({ processId, title, subtitle, options, onOption
     for (const q of qs) { const { error } = await q; if (error) { setError(friendlyError(error)); await load(); return false; } }
     setError(""); await load(); onChanged?.(); return true;
   };
-  const nextOrder = () => (nodes ?? []).reduce((m, n) => Math.max(m, n.sort_order), 0) + 1;
-  const newNode = async (kind: NodeKind, label = "", order = nextOrder()) => {
-    const { data, error } = await supabase.from("ss_process_nodes").insert({ company_id: company.id, process_id: processId, kind, label, sort_order: order }).select("*").single();
-    if (error) { setError(friendlyError(error)); return null; }
-    return data as MapNode;
+  /** Save the whole map at once: one database transaction, so it can't half-save. */
+  const saveMap = (map: { nodes: SaveRow[]; edges: SaveEdge[] }) =>
+    run(supabase.rpc("ss_save_process_map", { p_process: processId, p_nodes: map.nodes, p_edges: map.edges }));
+
+  // Changes that touch several shapes and arrows are worked out on a copy of the map, then saved in one
+  // go. Only shapes that differ are written, so a colleague's edit to another shape isn't overwritten.
+  type Arrow = SaveEdge;
+  const arrows = (): Arrow[] => edges.map((e) => ({ from_node: e.from_node, to_node: e.to_node, label: e.label, exception: e.exception, sort_order: e.sort_order }));
+  const save = (next: MapNode[], nextArrows: Arrow[]) => {
+    const loaded = new Map((nodes ?? []).map((n) => [n.id, n]));
+    return saveMap({
+      nodes: next.map((n) => {
+        const o = loaded.get(n.id);
+        const changed = !o || o.kind !== n.kind || o.label !== n.label || o.details !== n.details || o.role !== n.role || o.system !== n.system || o.optional !== n.optional || o.sort_order !== n.sort_order;
+        return { id: n.id, kind: n.kind, label: n.label, details: n.details, role: n.role, system: n.system, optional: n.optional, sort_order: n.sort_order, changed };
+      }),
+      edges: nextArrows,
+    });
   };
-  const newEdge = (from: string, to: string, extra: Partial<MapEdge> = {}) =>
-    supabase.from("ss_process_edges").insert({ company_id: company.id, process_id: processId, from_node: from, to_node: to, ...extra });
+  const nextOrder = () => (nodes ?? []).reduce((m, n) => Math.max(m, n.sort_order), 0) + 1;
+  const shape = (kind: NodeKind, label = "", order = nextOrder()): MapNode =>
+    ({ id: crypto.randomUUID(), process_id: processId, kind, label, details: null, role: null, system: null, optional: false, sort_order: order });
+  const arrow = (from: string, to: string, extra: Partial<Arrow> = {}): Arrow => ({ from_node: from, to_node: to, label: null, exception: false, sort_order: 0, ...extra });
+  const plain = (e: MapEdge): Arrow => ({ from_node: e.from_node, to_node: e.to_node, label: e.label, exception: e.exception, sort_order: e.sort_order });
+  const without = (e: MapEdge) => edges.filter((x) => x.id !== e.id).map(plain);
 
   /** A start and an end joined by one arrow: where every map begins. */
   const startMap = async () => {
-    const s = await newNode("start", "Start", 0);
-    const e = await newNode("end", "End", 1000);
-    if (s && e) await run(newEdge(s.id, e.id));
+    const st = shape("start", "Start", 0), en = shape("end", "End", 1000);
+    await save([...(nodes ?? []), st, en], [...arrows(), arrow(st.id, en.id)]);
   };
 
   /** Put a new shape on an arrow: the arrow ends at it, and a new arrow carries on to where it went. */
   const insertOn = async (edgeId: string, kind: NodeKind) => {
     const e = edges.find((x) => x.id === edgeId);
     if (!e) return;
-    const n = await newNode(kind, "");
-    if (!n) return;
+    const n = shape(kind);
+    const into = { ...plain(e), to_node: n.id };
+    let added: MapNode[] = [n], more: Arrow[];
     if (kind === "decision") {
       // A decision starts with two branches: Yes carries on; No goes through its own step and rejoins.
-      const alt = await newNode("activity", "");
-      if (!alt) return;
-      await run(
-        supabase.from("ss_process_edges").update({ to_node: n.id }).eq("id", e.id),
-        newEdge(n.id, e.to_node, { label: "Yes", sort_order: 0 }),
-        newEdge(n.id, alt.id, { label: "No", sort_order: 1 }),
-        newEdge(alt.id, e.to_node),
-      );
+      const alt = shape("activity", "", n.sort_order + 1);
+      added = [n, alt];
+      more = [arrow(n.id, e.to_node, { label: "Yes" }), arrow(n.id, alt.id, { label: "No", sort_order: 1 }), arrow(alt.id, e.to_node)];
     } else {
-      await run(supabase.from("ss_process_edges").update({ to_node: n.id }).eq("id", e.id), newEdge(n.id, e.to_node));
+      more = [arrow(n.id, e.to_node)];
     }
-    setSel({ node: n.id });
+    if (await save([...(nodes ?? []), ...added], [...without(e), into, ...more])) setSel({ node: n.id });
   };
 
   const addBranch = async (decision: MapNode) => {
     const out = edges.filter((e) => e.from_node === decision.id);
-    const n = await newNode("activity", "");
-    if (!n) return;
+    const n = shape("activity");
     const rejoin = out[0]?.to_node;
-    await run(newEdge(decision.id, n.id, { label: "", sort_order: out.length }), ...(rejoin ? [newEdge(n.id, rejoin)] : []));
-    setSel({ node: n.id });
+    const more = [arrow(decision.id, n.id, { label: "", sort_order: out.length }), ...(rejoin ? [arrow(n.id, rejoin)] : [])];
+    if (await save([...(nodes ?? []), n], [...arrows(), ...more])) setSel({ node: n.id });
   };
 
   /** Remove a shape; arrows into it carry on to where it led (a decision's first branch). */
@@ -137,16 +148,25 @@ export function ProcessMapEditor({ processId, title, subtitle, options, onOption
     const next = n.kind === "end" ? ends[0]?.id : out[0]?.to_node;
     if (n.kind === "start" || (n.kind === "end" && !ends.length)) return;
     if (!confirm(`Remove ${n.label.trim() ? `"${n.label.trim()}"` : "this shape"}?${n.kind === "decision" ? " Arrows into it will carry on along its first branch." : ""}`)) return;
-    const qs: PromiseLike<{ error: unknown }>[] = edges.filter((e) => e.to_node === n.id).map((e) =>
-      next && e.from_node !== next ? supabase.from("ss_process_edges").update({ to_node: next }).eq("id", e.id) : supabase.from("ss_process_edges").delete().eq("id", e.id));
-    qs.push(supabase.from("ss_process_nodes").delete().eq("id", n.id));
+    const kept = edges.filter((e) => e.from_node !== n.id).flatMap((e): Arrow[] => {
+      if (e.to_node !== n.id) return [plain(e)];
+      return next && e.from_node !== next ? [{ ...plain(e), to_node: next }] : [];
+    });
     setSel(null);
-    await run(...qs);
+    await save((nodes ?? []).filter((x) => x.id !== n.id), kept);
   };
 
-  /** Save the whole map at once from the form: one database transaction, so it can't half-save. */
-  const saveMap = (map: { nodes: SaveRow[]; edges: SaveEdge[] }) =>
-    run(supabase.rpc("ss_save_process_map", { p_process: processId, p_nodes: map.nodes, p_edges: map.edges }));
+  /** Remove shapes the flow no longer reaches, and their arrows. */
+  const removeShapes = (gone: MapNode[]) => {
+    const ids = new Set(gone.map((n) => n.id));
+    return save((nodes ?? []).filter((n) => !ids.has(n.id)), arrows().filter((a) => !ids.has(a.from_node) && !ids.has(a.to_node)));
+  };
+
+  /** Send a branch to a new end of its own. */
+  const toNewEnd = async (e: MapEdge) => {
+    const n = shape("end", "End");
+    if (await save([...(nodes ?? []), n], [...without(e), { ...plain(e), to_node: n.id }])) setSel({ node: n.id });
+  };
 
   /** Shapes no longer reachable from the start (left over after a removal). */
   const orphans = useMemo(() => {
@@ -233,7 +253,7 @@ export function ProcessMapEditor({ processId, title, subtitle, options, onOption
             ))}
           </ul>
           {orphans.length > 0 && canEdit && (
-            <button type="button" className="btn btn-sm edit-only" onClick={() => run(...orphans.map((n) => supabase.from("ss_process_nodes").delete().eq("id", n.id)))}>
+            <button type="button" className="btn btn-sm edit-only" onClick={() => removeShapes(orphans)}>
               <Trash2 size={14} />Remove {orphans.length} unreachable shape{orphans.length === 1 ? "" : "s"}
             </button>
           )}
@@ -275,7 +295,7 @@ export function ProcessMapEditor({ processId, title, subtitle, options, onOption
         onSave={(change) => run(supabase.from("ss_process_edges").update(change).eq("id", selEdge.id))}
         onInsert={() => setSel({ insert: selEdge.id })}
         onRemove={() => { setSel(null); run(supabase.from("ss_process_edges").delete().eq("id", selEdge.id)); }}
-        onNewEnd={async () => { const n = await newNode("end", "End"); if (n) await run(supabase.from("ss_process_edges").update({ to_node: n.id }).eq("id", selEdge.id)); }} />}
+        onNewEnd={() => toNewEnd(selEdge)} />}
 
     </section>
   );
