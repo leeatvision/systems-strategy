@@ -18,6 +18,7 @@ create table cloud_sync.jobs (
 );
 insert into cloud_sync.jobs (name, function_name) values
   ('qbt', 'qbt-sync'), ('qbt_jobcodes', 'qbt-sync'), ('companycam', 'companycam-sync');
+insert into cloud_sync.jobs (name, function_name, mode) values ('onestep', 'onestep-sync', 'off');   -- its separate 24-hour test is still running
 alter table cloud_sync.jobs enable row level security;
 
 select vault.create_secret(encode(extensions.gen_random_bytes(32), 'hex'), 'cloud_sync_call_key');
@@ -74,13 +75,32 @@ create function cloud_sync.jobcodes_due() returns boolean language sql stable se
               and coalesce((l.info ->> 'full_at')::timestamptz, '-infinity') < (date_trunc('day', now() at time zone 'America/Denver') + interval '2 hours 45 minutes') at time zone 'America/Denver'))
     from cloud_sync.jobs l, cloud_sync.jobs m where l.name = 'qbt_jobcodes' and m.name = 'qbt' $$;
 
+-- The overnight jobs, which run on GitHub Actions. 'trial' runs them after the server's own; 'vis' and 'qbt' take over at the
+-- server's times once the server's tasks are off. Times are Denver's. One start a day, tried each minute for up to an hour.
+create table cloud_sync.nightly (
+  name text primary key, run_at time not null, jobs text not null, on_ boolean not null, tried_at timestamptz, started_at timestamptz, error text);
+insert into cloud_sync.nightly (name, run_at, jobs, on_) values
+  ('trial', '03:20', 'vis,companycam-dry,qbt', true), ('vis', '01:05', 'vis,companycam', false), ('qbt', '02:00', 'qbt', false);
+alter table cloud_sync.nightly enable row level security;
+
+create function cloud_sync.nightly_due(n cloud_sync.nightly) returns boolean language sql stable set search_path = '' as $$
+  select n.on_ and now() >= t and now() < t + interval '1 hour' and coalesce(n.started_at, '-infinity') < t
+     and coalesce(n.tried_at, '-infinity') < now() - interval '5 minutes'
+    from (select (date_trunc('day', now() at time zone 'America/Denver') + n.run_at) at time zone 'America/Denver' as t) x $$;
+
 create function cloud_sync.key_for(p_name text) returns text language sql immutable set search_path = '' as
-$$ select 'cloud_sync_' || case when p_name like 'qbt%' then 'qbt_token' else 'companycam_token' end $$;
+$$ select 'cloud_sync_' || case when p_name like 'qbt%' then 'qbt_token' when p_name = 'onestep' then 'onestep_private_key' else 'companycam_token' end $$;
 
 -- Once a minute: starts each sync that is on, has its key, and isn't already running.
 create function cloud_sync.tick() returns void language plpgsql set search_path = '' as $$
-declare j cloud_sync.jobs;
+declare j cloud_sync.jobs; n cloud_sync.nightly;
 begin
+  for n in select * from cloud_sync.nightly x where cloud_sync.nightly_due(x) and cloud_sync.get_secret('cloud_sync_qbt_token') is not null loop
+    update cloud_sync.nightly set tried_at = clock_timestamp() where name = n.name;
+    perform net.http_post(url := 'https://bzhgzxctgeiyznjsxube.supabase.co/functions/v1/start-nightly',
+      headers := jsonb_build_object('Content-Type', 'application/json', 'x-cloud-sync-key', cloud_sync.get_secret('cloud_sync_call_key')),
+      body := jsonb_build_object('name', n.name, 'jobs', n.jobs), timeout_milliseconds := 40000);
+  end loop;
   for j in select * from cloud_sync.jobs where mode in ('test', 'live') and coalesce(held_until, '-infinity') < clock_timestamp() loop
     continue when cloud_sync.get_secret(cloud_sync.key_for(j.name)) is null;
     continue when j.name = 'qbt_jobcodes' and not cloud_sync.jobcodes_due();
@@ -96,6 +116,7 @@ create function cloud_sync.server_last_run(p_name text) returns timestamptz lang
   select case p_name
     when 'qbt' then (select last_run_at from public.qbt_sync_state where script_name = 'sync_incremental')
     when 'qbt_jobcodes' then (select max(ended_at) from public.qbt_sync_runs where script_name = 'sync_jobcodes')
+    when 'onestep' then (select last_run_at from public.qbt_sync_state where script_name = 'onestep_sync')
     when 'companycam' then (select last_run_at from public.companycam_sync_state where sync_name = 'companycam_customers') end $$;
 
 create function cloud_sync.go_live(p_name text) returns text language plpgsql set search_path = '' as $$
@@ -119,19 +140,22 @@ begin
   return case when j.held_until > clock_timestamp() then 'stopping, wait 2 minutes before the server task goes back on' else 'stopped' end;
 end $$;
 
--- What the server's key-copy command may call. Only the server's secret key can call it. It takes keys in and never gives one out.
+-- What the server's key-copy command and the overnight run on GitHub may call. Only the project's secret key can call it.
 create function public.cloud_sync_server(p_action text, p_data jsonb default '{}') returns jsonb language plpgsql
 security definer set search_path = '' as $$
 declare k text; v text; n int := 0;
+  names constant text[] := array['qbt_token', 'vis_qbt_token', 'companycam_token', 'onestep_api_key', 'onestep_private_key', 'vis_onestep_api_key', 'vis_onestep_private_key'];
 begin
   if p_action = 'keys' then
     for k, v in select * from jsonb_each_text(p_data) loop
-      if k not in ('qbt_token', 'vis_qbt_token', 'companycam_token', 'onestep_api_key', 'onestep_private_key', 'vis_onestep_api_key', 'vis_onestep_private_key') then
+      if k <> all (names) then
         raise exception 'unexpected key name';
       end if;
       perform cloud_sync.put_secret('cloud_sync_' || k, v); n := n + 1;
     end loop;
     return jsonb_build_object('saved', n);
+  elsif p_action = 'nightly_keys' then
+    return (select jsonb_object_agg(x, cloud_sync.get_secret('cloud_sync_' || x)) from unnest(names) x);
   elsif p_action = 'status' then
     return (select jsonb_object_agg(name, jsonb_build_object('mode', mode, 'ok_at', ok_at, 'error', error)) from cloud_sync.jobs);
   end if;
@@ -146,15 +170,21 @@ begin
   if p_filled then execute format('insert into cloud_sync_test.%1$I select * from public.%1$I', p_table); end if;
 end $$;
 -- names are copied so the comparison isn't blurred by jobs renamed since; everything else is read afresh from QuickBooks Time
-select cloud_sync.make_test_table(t, t in ('qbt_users', 'qbt_jobcodes', 'companycam_customers', 'companycam_sync_state'))
+select cloud_sync.make_test_table(t, t in ('qbt_users', 'qbt_jobcodes', 'onestep_devices', 'companycam_customers', 'companycam_sync_state'))
   from unnest(array['qbt_users', 'qbt_jobcodes', 'qbt_timesheets', 'qbt_schedule_events', 'qbt_gps_days', 'qbt_jobcode_tree',
-                    'qbt_sync_state', 'qbt_sync_runs', 'companycam_customers', 'companycam_sync_state', 'companycam_sync_runs']) t;
+                    'qbt_sync_state', 'qbt_sync_runs', 'onestep_devices', 'onestep_points', 'companycam_customers', 'companycam_sync_state', 'companycam_sync_runs']) t;
 create sequence cloud_sync_test.runs_id;
 alter table cloud_sync_test.qbt_sync_runs alter column run_id set default nextval('cloud_sync_test.runs_id');
 create table cloud_sync_test.companycam_plan (      -- what the CompanyCam copy would have done
   id bigint generated always as identity primary key, planned_at timestamptz not null default now(),
   qbo_id text not null, action text not null, companycam_id text, target jsonb, changed text[], note text);
 alter table cloud_sync_test.companycam_plan enable row level security;
+
+-- Every CompanyCam create and update this copy makes, with the values it replaced: the way to undo one.
+create table cloud_sync.companycam_log (
+  id bigint generated always as identity primary key, at timestamptz not null default now(), qbo_id text not null, companycam_id text, action text not null,
+  outcome text not null, http_status int, changed text[], mismatched text[], error text, old jsonb, sent jsonb);
+alter table cloud_sync.companycam_log enable row level security;
 
 -- Test rows against the server's. Compares every column except the times at which each copy was saved or noticed something.
 create function cloud_sync.compare(p_table text) returns table (in_both int, same int, only_server int, only_cloud int, differing jsonb)
@@ -168,9 +198,9 @@ begin
   elsif p_table = 'qbt_gps_days' then v_where := 'last_point_at > now() - interval ''5 days'''; end if;
   return query execute format($q$
     with s as (select (select jsonb_object_agg(k, to_jsonb(t) -> k) from unnest(%2$L::text[]) k) as id,
-                      to_jsonb(t) - '{synced_at,deleted_detected_at,missing_since}'::text[] as r, (%3$s) as expected from public.%1$I t),
+                      to_jsonb(t) - '{synced_at,updated_at,first_seen_at,deleted_detected_at,missing_since}'::text[] as r, (%3$s) as expected from public.%1$I t),
          c as (select (select jsonb_object_agg(k, to_jsonb(t) -> k) from unnest(%2$L::text[]) k) as id,
-                      to_jsonb(t) - '{synced_at,deleted_detected_at,missing_since}'::text[] as r from cloud_sync_test.%1$I t),
+                      to_jsonb(t) - '{synced_at,updated_at,first_seen_at,deleted_detected_at,missing_since}'::text[] as r from cloud_sync_test.%1$I t),
          j as (select s.r as sr, c.r as cr, s.expected from s full join c using (id))
     select count(*) filter (where sr is not null and cr is not null)::int, count(*) filter (where sr = cr)::int,
            count(*) filter (where cr is null and expected)::int, count(*) filter (where sr is null)::int,

@@ -1,0 +1,38 @@
+# The office server's other syncs, in the cloud
+
+QuickBooks Online has its own folder, `../qbo-cloud-sync`. This one covers QuickBooks Time, CompanyCam, OneStep and the overnight jobs.
+
+| Server task runs | Cloud version | Where |
+|---|---|---|
+| `sync_incremental.py` each minute | `qbt-sync`, job `qbt` | Supabase |
+| `sync_jobcodes.py` every 2 minutes | `qbt-sync`, job `qbt_jobcodes`: only when QuickBooks Time says the list changed, plus all of it at 2:45 AM | Supabase |
+| `cc_sync.py` each minute | `companycam-sync` | Supabase |
+| `onestep_sync.py` each minute | `onestep-sync` | Supabase |
+| `vis_timeoff_sync`, `vis_onestep_pull`, `cc_reconcile`, `reconcile`, `freeze_packets`, `onestep_recheck` | the same Python files, unchanged (`nightly/`) | GitHub Actions, started by Supabase through `start-nightly` |
+
+Tables, log names and columns stay the same, so the daily checks and the timecard watchdog read them as before.
+
+## Steps
+1. Deploy the functions `qbt-sync` (1 file), `companycam-sync` (2 files), `onestep-sync`, `start-nightly`, all with `verify_jwt` false. They refuse every call until step 2.
+2. Run `install.sql` in the SQL Editor. Every sync starts in mode `test` (OneStep: `off`) and waits for its key.
+3. On the server: `cloud-keys.ps1 check`, then `copy`. Nothing on the server changes.
+4. `nightly/build.sh <clones>`, then push `vis-timecard-editor`. The trial run starts at 3:20 AM Denver time, after the server's own.
+5. Compare: `select * from cloud_sync.compare('qbt_timesheets')`, and the same for `qbt_schedule_events`, `qbt_gps_days`, `qbt_users`, `qbt_jobcode_tree`, `onestep_points`.
+   CompanyCam: `select info from cloud_sync.jobs where name = 'companycam'`. `agree` should equal `customers`, and `would_write` should be 0.
+6. Switch one sync: disable its server task, wait 3 minutes, `select cloud_sync.go_live('qbt')`. It refuses if the server ran in the last 2.5 minutes or the test copy isn't healthy.
+   Overnight: disable the six tasks, then `update cloud_sync.nightly set on_ = (name <> 'trial')`.
+
+**Going back:** `select cloud_sync.stop('qbt')`, wait 2 minutes, enable the server task. The server carries on from the same bookmark.
+CompanyCam only: if the server's task runs while the cloud one is live, the cloud one stops for good (mode `conflict`), because two copies could make duplicates.
+
+**Undoing a CompanyCam write:** `cloud_sync.companycam_log` keeps every create and update with the old values.
+
+## Different from the server on purpose
+- On a rate limit (429) a run stops and the next minute tries the same window, where Python waited 60 seconds.
+- The job list saves only rows that changed, except at night.
+- CompanyCam: a customer already found correct isn't looked up again each minute.
+- A failed CompanyCam table save is reported as a mismatch and picked up on the next run.
+
+## Tests
+`test/run.sh` runs the server's own Python beside the cloud functions against the same made-up apps and compares every row.
+`pwsh test/keys.ps1 <clones>` tests the key command. After editing `setup.sql`, run `test/make-install.sh`.
