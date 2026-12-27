@@ -52,8 +52,10 @@ export function ProcessStepsForm({ nodes, edges, canEdit, onSave }: {
       return { ...row, changed };
     });
     pending.current++;
-    queue.current = queue.current.then(() => onSave(map)).catch(() => false).then((ok) => {
-      if (--pending.current === 0) setSettled((n) => n + 1);
+    // Once a save is refused (say someone else changed the map), the saves queued behind it were made
+    // from the same out-of-date steps: drop them, and start afresh from the reloaded map.
+    queue.current = queue.current.then((prevOk) => (prevOk ? onSave(map) : false)).catch(() => false).then((ok) => {
+      if (--pending.current === 0) { queue.current = Promise.resolve(true); setSettled((n) => n + 1); }
       return ok;
     });
   };

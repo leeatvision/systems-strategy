@@ -1186,3 +1186,6 @@ html[data-readonly] .menu-trigger, html[data-readonly] .rate-btn, html[data-read
 .branch-join select { width: auto; max-width: 100%; }
 .step-view:disabled { cursor: default; }
 .pm-step-add { color: var(--color-brand-hover); font-weight: 600; }
+.pm-conflict { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--color-warning-bg); color: var(--color-warning-fg); font-size: 14px; line-height: 1.45; }
+.pm-conflict svg { flex: none; margin-top: 2px; }
+.pm-conflict span { flex: 1; }

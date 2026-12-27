@@ -37,10 +37,22 @@ export function ProcessMapEditor({ processId, title, subtitle, options, onOption
   const [mode, setModeState] = useState<"visual" | "text">(() => { try { return localStorage.getItem("ss.processMode") === "text" ? "text" : "visual"; } catch { return "visual"; } });
   const setMode = (m: "visual" | "text") => { setModeState(m); setEditing(false); setSel(null); try { localStorage.setItem("ss.processMode", m); } catch { /* private mode */ } };
   const [error, setError] = useState("");
+  // Someone else changed the map since this screen loaded it: their version is shown, ours wasn't saved.
+  const [conflict, setConflict] = useState(false);
+  // Bumped after a refused save, so the form's boxes start again from the saved map.
+  const [formKey, setFormKey] = useState(0);
+  const conflictBox = useRef<HTMLDivElement>(null);
+  // Bring the warning into view; the change being made may be far down a long process.
+  useEffect(() => { if (conflict) conflictBox.current?.scrollIntoView({ block: "center", behavior: "smooth" }); }, [conflict, formKey]);
+  // A fingerprint of the map as loaded; saves send it, and the database refuses them if the map has changed.
+  const token = useRef<string | null>(null);
   const box = useRef<HTMLDivElement>(null);
   const section = useRef<HTMLElement>(null);
 
   const load = useCallback(async () => {
+    // The fingerprint first: if the map changes while loading, the next save errs on the side of warning.
+    const { data: t } = await supabase.rpc("ss_process_map_token", { p_process: processId });
+    token.current = typeof t === "string" ? t : null;
     const [{ data: n }, { data: e }] = await Promise.all([
       supabase.from("ss_process_nodes").select("*").eq("process_id", processId).order("sort_order").order("created_at"),
       supabase.from("ss_process_edges").select("*").eq("process_id", processId).order("sort_order").order("created_at"),
@@ -80,12 +92,19 @@ export function ProcessMapEditor({ processId, title, subtitle, options, onOption
   const warnings = issues.filter((i) => i.level === "warn").length + (laid?.crossings ? 1 : 0);
 
   const run = async (...qs: PromiseLike<{ error: unknown }>[]) => {
-    for (const q of qs) { const { error } = await q; if (error) { setError(friendlyError(error)); await load(); return false; } }
+    for (const q of qs) {
+      const { error } = await q;
+      if (error) {
+        const stale = (error as { code?: string }).code === "P0409";
+        if (stale) { setConflict(true); setSel(null); setFormKey((k) => k + 1); } else setError(friendlyError(error));
+        await load(); return false;
+      }
+    }
     setError(""); await load(); onChanged?.(); return true;
   };
   /** Save the whole map at once: one database transaction, so it can't half-save. */
   const saveMap = (map: { nodes: SaveRow[]; edges: SaveEdge[] }) =>
-    run(supabase.rpc("ss_save_process_map", { p_process: processId, p_nodes: map.nodes, p_edges: map.edges }));
+    run(supabase.rpc("ss_save_process_map", { p_process: processId, p_nodes: map.nodes, p_edges: map.edges, p_token: token.current }));
 
   // Changes that touch several shapes and arrows are worked out on a copy of the map, then saved in one
   // go. Only shapes that differ are written, so a colleague's edit to another shape isn't overwritten.
@@ -237,6 +256,13 @@ export function ProcessMapEditor({ processId, title, subtitle, options, onOption
         </div>
       )}
       {error && <p className="error">{error}</p>}
+      {conflict && (
+        <div ref={conflictBox} className="pm-conflict no-print" role="alert">
+          <AlertTriangle size={16} />
+          <span>Someone else changed this process while you were editing, so your last change wasn't saved. The map now shows their changes; make yours again if it's still needed.</span>
+          <button type="button" className="btn btn-sm btn-ghost" onClick={() => setConflict(false)}>OK</button>
+        </div>
+      )}
 
       {showChecks && (
         <div className="card card-pad pm-checks no-print">
@@ -261,7 +287,7 @@ export function ProcessMapEditor({ processId, title, subtitle, options, onOption
       )}
 
       {mode === "text" && (
-        <ProcessStepsForm nodes={nodes} edges={edges} canEdit={canEdit} onSave={saveMap} />
+        <ProcessStepsForm key={formKey} nodes={nodes} edges={edges} canEdit={canEdit} onSave={saveMap} />
       )}
       <div ref={box} className={`pm-box${mode === "text" ? " pm-hidden-on-screen" : ""}`}>
         {nodes.length === 0 ? (
