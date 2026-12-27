@@ -54,7 +54,9 @@ async function makePdf(title: string) {
     if (!source) throw new Error("Nothing to print");
 
     // A copy of the page at paper width, styled for print, out of sight.
-    style.textContent = `${printRules()}\n.pdf-holder .print-foot { display: none !important; }`;
+    // Print-only blocks that wait off screen (the org chart) come back into the page for the PDF.
+    style.textContent = `${printRules()}\n.pdf-holder .print-foot { display: none !important; }
+.pdf-holder .print-block { position: static !important; left: auto !important; visibility: visible !important; }`;
     document.head.appendChild(style);
     holder.className = "pdf-holder";
     holder.style.cssText = `position: absolute; left: -10000px; top: 0; width: ${CSS_W}px; background: #fff;`;
@@ -129,7 +131,8 @@ function offer(file: File, title: string) {
   close.onclick = () => el.remove();
   share.onclick = async () => {
     try {
-      if (navigator.canShare?.({ files: [file] })) { await navigator.share({ files: [file], title }); el.remove(); return; }
+      // The PDF alone: with a title as well, iPhones save a second, text file holding just the title.
+      if (navigator.canShare?.({ files: [file] })) { await navigator.share({ files: [file] }); el.remove(); return; }
     } catch (e) { if ((e as Error).name === "AbortError") return; }
     const url = URL.createObjectURL(file);
     const a = document.createElement("a"); a.href = url; a.download = file.name; a.target = "_blank";

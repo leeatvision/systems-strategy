@@ -29,7 +29,7 @@ export function ChartScreen() {
   const [editing, setEditing] = useState<{ position: Position | null; parent: string | null } | null>(null);
   const [error, setError] = useState("");
   // A printout being made: tree or list, and how far it's shrunk to fit one page.
-  const [printing, setPrinting] = useState<{ layout: "tree" | "list"; zoom: number } | null>(null);
+  const [printing, setPrinting] = useState<{ layout: "tree" | "list"; zoom: number; w?: number; h?: number } | null>(null);
   // A position being dragged by its handle: where the pointer is and which drop target ("top" or a position id) it's over.
   const [drag, setDrag] = useState<{ id: string; title: string; x: number; y: number; over: string | null } | null>(null);
   const dragging = drag !== null;
@@ -194,7 +194,7 @@ export function ChartScreen() {
     // Letter paper less the margins, header, title and footer, in CSS pixels (96 an inch).
     const [availW, availH] = landscape ? [10 * 96, 7.45 * 96 - 175] : [7.5 * 96, 9.95 * 96 - 185];
     const zoom = Math.min(1, availW / cw, availH / ch);
-    flushSync(() => setPrinting({ layout, zoom }));
+    flushSync(() => setPrinting({ layout, zoom, w: cw, h: ch }));
     const page = document.createElement("style");
     page.id = "org-print-page";
     page.textContent = `@media print { @page { size: letter ${landscape ? "landscape" : "portrait"}; } }`;
@@ -276,7 +276,7 @@ export function ChartScreen() {
       </div>
       {error && <p className="error">{error}</p>}
       {drag && <div data-drop="top" className={`drop-top no-print${drag.over === "top" ? " drop-ok" : ""}`}>Drop here to make it a top Position</div>}
-      {printing && <ChartPrint layout={printing.layout} zoom={printing.zoom} positions={positions} holders={holders} byId={byId} />}
+      {printing && <ChartPrint layout={printing.layout} zoom={printing.zoom} size={printing.w && printing.h ? [printing.w, printing.h] : null} positions={positions} holders={holders} byId={byId} />}
       {positions.length ? <div className="no-print"><ZoomView refitKey={`${chart.id}:${positions.length}:${holders.length}`}><ul className="org org-tree">{children(null).map(node)}</ul></ZoomView></div> : <Empty>No Positions yet. Add the top Position.</Empty>}
       {drag && <div className="drag-ghost" style={{ left: drag.x + 12, top: drag.y + 12 }}>{drag.title}{drag.over && <span className="small"> → {drag.over === "top" ? "top Position" : positions.find((x) => x.id === drag.over)?.title}</span>}</div>}
       {editing && <PositionSheet position={editing.position} parent={editing.parent} chartId={chart.id} positions={positions} holders={holders}
@@ -383,8 +383,8 @@ function PositionSheet({ position, parent, chartId, positions, holders, onClose,
 
 
 /** The chart laid out for paper (tree or indented list), without the editing controls. */
-function ChartPrint({ layout, zoom, positions, holders, byId }: {
-  layout: "tree" | "list"; zoom: number; positions: Position[]; holders: Holder[]; byId: ReturnType<typeof useMembers>["byId"];
+function ChartPrint({ layout, zoom, size, positions, holders, byId }: {
+  layout: "tree" | "list"; zoom: number; size: [number, number] | null; positions: Position[]; holders: Holder[]; byId: ReturnType<typeof useMembers>["byId"];
 }) {
   const kids = (parent: string | null) => positions.filter((p) => (p.parent_position_id ?? null) === parent).sort((a, b) => a.sort_order - b.sort_order);
   const node = (s: Position) => {
@@ -415,8 +415,12 @@ function ChartPrint({ layout, zoom, positions, holders, byId }: {
   };
   return (
     <div className={`print-block org-print org-print-${layout}`}>
-      <div className="org-print-inner" style={{ zoom }}>
-        <ul className={layout === "tree" ? "org org-tree" : "op-list"}>{kids(null).map(node)}</ul>
+      {/* Shrunk with a scale inside a box of the shrunk size: both paper printing and the phone's PDF
+          maker understand that (the PDF maker ignores CSS zoom). */}
+      <div className="org-print-fit" style={size ? { width: size[0] * zoom, height: size[1] * zoom } : undefined}>
+        <div className="org-print-inner" style={zoom < 1 ? { transform: `scale(${zoom})`, transformOrigin: "0 0" } : undefined}>
+          <ul className={layout === "tree" ? "org org-tree" : "op-list"}>{kids(null).map(node)}</ul>
+        </div>
       </div>
     </div>
   );

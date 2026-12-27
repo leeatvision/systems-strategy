@@ -1189,3 +1189,4 @@ html[data-readonly] .menu-trigger, html[data-readonly] .rate-btn, html[data-read
 .pm-conflict { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--color-warning-bg); color: var(--color-warning-fg); font-size: 14px; line-height: 1.45; }
 .pm-conflict svg { flex: none; margin-top: 2px; }
 .pm-conflict span { flex: 1; }
+.org-print-fit { overflow: hidden; }
