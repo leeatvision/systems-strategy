@@ -63,10 +63,10 @@ begin
   if s.phase <> 'cloud' then return s.phase; end if;
   if s.held_until > clock_timestamp() then return 'busy'; end if;
   if qbo_auth.server_active(s.switched_at) then
-    update qbo_auth.state set phase = 'conflict', note = 'the server ran its own QuickBooks sync after the switch';
+    update qbo_auth.state set phase = 'conflict', note = 'the server ran its own QuickBooks sync after the switch' where one;
     return 'conflict';
   end if;
-  update qbo_auth.state set holder = p_holder, held_until = clock_timestamp() + interval '150 seconds';
+  update qbo_auth.state set holder = p_holder, held_until = clock_timestamp() + interval '150 seconds' where one;
   return 'ok';
 end $$;
 
@@ -86,10 +86,10 @@ language plpgsql set search_path = '' as $$
 begin
   if coalesce(p_refresh, '') <> '' and p_refresh is distinct from qbo_auth.get_secret('qbo_auth_refresh_token') then
     perform qbo_auth.put_secret('qbo_auth_refresh_token', p_refresh);
-    update qbo_auth.state set key_changed_at = now(), key_changes = key_changes + 1;
+    update qbo_auth.state set key_changed_at = now(), key_changes = key_changes + 1 where one;
   end if;
   perform qbo_auth.put_secret('qbo_auth_access_token', p_access);
-  update qbo_auth.state set access_saved_at = now(), access_expires_at = now() + make_interval(secs => p_seconds);
+  update qbo_auth.state set access_saved_at = now(), access_expires_at = now() + make_interval(secs => p_seconds) where one;
 end $$;
 
 -- The full check: right after the switch, then nightly from 1:00 AM Denver time, retried every 15 minutes until 6:00.
@@ -123,18 +123,18 @@ begin
       perform qbo_auth.put_secret('qbo_auth_' || k, p_data ->> k);
     end loop;
     update qbo_auth.state set phase = 'cloud', switched_at = clock_timestamp(), holder = null, held_until = null, heartbeat = null,
-      access_saved_at = null, access_expires_at = null, reconcile_tried_at = null, reconcile_ok_at = null, note = null;
+      access_saved_at = null, access_expires_at = null, reconcile_tried_at = null, reconcile_ok_at = null, note = null where one;
     return jsonb_build_object('status', 'cloud');
   elsif p_action = 'go_back' then
     if s.phase not in ('cloud', 'returning', 'returned') then return jsonb_build_object('status', s.phase); end if;
     if s.phase = 'cloud' and qbo_auth.server_active(s.switched_at) then
-      update qbo_auth.state set phase = 'conflict';
+      update qbo_auth.state set phase = 'conflict' where one;
       return jsonb_build_object('status', 'conflict');
     end if;
     if s.phase = 'returned' and qbo_auth.server_active(s.switched_at) then return jsonb_build_object('status', 'server_active'); end if;
-    if s.phase = 'cloud' then update qbo_auth.state set phase = 'returning'; end if;
+    if s.phase = 'cloud' then update qbo_auth.state set phase = 'returning' where one; end if;
     if s.held_until > clock_timestamp() then return jsonb_build_object('status', 'wait'); end if;
-    update qbo_auth.state set phase = 'returned';
+    update qbo_auth.state set phase = 'returned' where one;
     return jsonb_build_object('status', 'ok', 'refresh_token', qbo_auth.get_secret('qbo_auth_refresh_token'));
   elsif p_action = 'status' then
     select * into r from public.qbo_sync_state where sync_name = 'qbo_customers';
@@ -150,7 +150,7 @@ grant execute on function public.qbo_move_server(text, jsonb) to service_role;
 
 select cron.schedule('qbo-sync', '* * * * *', 'select qbo_auth.tick()');
 
-update qbo_auth.state set phase = 'ready';
+update qbo_auth.state set phase = 'ready' where one;
 
 commit;
 
