@@ -3,7 +3,7 @@
 Replaces the server's `qbo_sync.py` (every minute) and `qbo_reconcile.py` (1:00 AM), and is the one place that holds
 the QuickBooks sign-in for Vision Edge too. Same tables, same log, same bookmark, so nothing that reads them changes.
 
-- `setup.sql`: schema `qbo_auth` (key, lock, timer, hand-over). Idle until its phase is `ready`, then `cloud`.
+- `install.sql`: what the owner runs, `setup.sql` plus opening it for the switch. `setup.sql`: schema `qbo_auth` (key, lock, timer, hand-over). Idle until its phase is `ready`, then `cloud`.
 - `function/index.ts`: edge function `qbo-sync`. Reads QuickBooks only; writes `public.qbo_customers` and its log.
 - `qbo-move.ps1`: the steps on the office server. `remove.sql`: takes it all out again.
 - `test/run.sh` and `test/move.ps1`: local tests with a pretend QuickBooks.
@@ -14,7 +14,7 @@ the QuickBooks sign-in for Vision Edge too. Same tables, same log, same bookmark
 - One job at a time. Stops itself (`conflict`) if it sees the server's sync running.
 
 ## Switch
-1. In the database: `update qbo_auth.state set phase = 'ready' where phase in ('closed', 'returned');` (only once the owner approves)
+1. The owner runs `install.sql`, which leaves the phase `ready`. (To switch again after going back: `update qbo_auth.state set phase = 'ready' where phase = 'returned';`)
 2. On the server: disable both QuickBooks tasks, then `qbo-move.ps1 switch`.
 The bookmark is shared, so edits made in between are picked up by the first cloud run.
 
