@@ -8,3 +8,4 @@ brand/
 .brand-repo/
 public/icons/
 src/brand/
+__pycache__/

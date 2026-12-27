@@ -1,0 +1,9 @@
+-- Takes the whole installation out again. Stops if any sync is live here.
+do $$ begin
+  if exists (select 1 from cloud_sync.jobs where mode = 'live') then raise exception 'STOPPED: a sync still runs here. Switch it back to the server first'; end if;
+end $$;
+select cron.unschedule('cloud-sync');
+delete from vault.secrets where name like 'cloud\_sync\_%';
+drop function public.cloud_sync_server(text, jsonb);
+drop schema cloud_sync_test cascade;
+drop schema cloud_sync cascade;
