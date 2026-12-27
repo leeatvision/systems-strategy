@@ -192,7 +192,10 @@ def both(label, expect=None, settle=True):
 
 t.check("no switch while the server's sync is fresh", (t.sql("update public.companycam_sync_state set last_run_at = now()"), t.one("select cloud_sync.go_live('companycam')"))[1].startswith("NOT SWITCHED"))
 t.sql("update public.companycam_sync_state set last_run_at = now() - interval '5 minutes'")
+mapped = t.one("select count(*) from public.companycam_customers")
 t.check("switches when it is quiet", t.one("select cloud_sync.go_live('companycam')") == "live")
+name = t.one("select table_name from information_schema.tables where table_schema = 'cloud_sync_backup' and table_name like 'companycam_customers_%'")
+t.check("a copy of the live table is saved at the switch", name and t.one(f'select count(*) from cloud_sync_backup."{name}"') == mapped)
 t.sql("update cloud_sync.jobs set switched_at = now() - interval '1 day'")
 good = dict(display_name="New Client", company_name="", primary_email="new@example.com", primary_phone="303-555-0100", mobile_phone=None, alternate_phone=None, notes="Hi", ship_addr_line1="1 Oak St", ship_addr_city="Denver",
             ship_addr_state="CO", ship_addr_postal_code="80206", ship_addr_line2="", ship_addr_country="", parent_qbo_id=None, job=False)

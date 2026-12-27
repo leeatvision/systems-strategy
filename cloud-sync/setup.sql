@@ -122,6 +122,25 @@ create function cloud_sync.server_last_run(p_name text) returns timestamptz lang
     when 'onestep' then (select last_run_at from public.qbt_sync_state where script_name = 'onestep_sync')
     when 'companycam' then (select last_run_at from public.companycam_sync_state where sync_name = 'companycam_customers') end $$;
 
+-- A copy of the live tables a sync writes, as they were at that moment, in schema cloud_sync_backup. go_live makes one by itself.
+create schema cloud_sync_backup;
+revoke all on schema cloud_sync_backup from public, anon, authenticated;
+create function cloud_sync.save_copy(p_name text) returns text language plpgsql set search_path = '' as $$
+declare t text; v_stamp text := to_char(now() at time zone 'America/Denver', 'YYYYMMDD_HH24MISS');
+begin
+  for t in select unnest(case p_name
+      when 'qbo' then array['qbo_customers', 'qbo_sync_state']
+      when 'qbt' then array['qbt_users', 'qbt_jobcodes', 'qbt_timesheets', 'qbt_schedule_events', 'qbt_gps_days', 'qbt_sync_state']
+      when 'qbt_jobcodes' then array['qbt_jobcode_tree', 'qbt_sync_state']
+      when 'companycam' then array['companycam_customers', 'companycam_sync_state']
+      when 'onestep' then array['onestep_points', 'onestep_devices', 'qbt_sync_state']
+      when 'nightly' then array['qbt_discrepancies', 'qbt_daily_packet', 'vis_qbt_users', 'vis_qbt_timeoff_entries', 'vis_qbt_timeoff_codes', 'vis_onestep_points', 'vis_onestep_devices', 'vis_sync_state'] end) loop
+    execute format('create table cloud_sync_backup.%I as table public.%I', t || '_' || v_stamp, t);
+    execute format('alter table cloud_sync_backup.%I enable row level security', t || '_' || v_stamp);
+  end loop;
+  return v_stamp;
+end $$;
+
 create function cloud_sync.go_live(p_name text) returns text language plpgsql set search_path = '' as $$
 declare j cloud_sync.jobs; v_last timestamptz := cloud_sync.server_last_run(p_name);
 begin
@@ -132,6 +151,7 @@ begin
   if v_last is null or v_last > clock_timestamp() - interval '150 seconds' then return 'NOT SWITCHED: the server ran this sync less than 2.5 minutes ago'; end if;
   update cloud_sync.jobs set mode = 'live', switched_at = clock_timestamp(), heartbeat = null, error = null, failures = 0,
     info = case when name = 'qbt_jobcodes' then '{}' else info end where name = p_name;
+  perform cloud_sync.save_copy(p_name);
   return 'live';
 end $$;
 
@@ -224,3 +244,7 @@ revoke all on function public.cloud_sync_server(text, jsonb) from public, anon, 
 grant execute on function public.cloud_sync_server(text, jsonb) to service_role;
 
 select cron.schedule('cloud-sync', '* * * * *', 'select cloud_sync.tick()');
+-- Two timers a minute would add about 15 MB of history a month, which matters on the Free plan's 500 MB.
+select cron.schedule('cloud-sync-tidy', '20 11 * * *',
+  $$delete from cron.job_run_details where end_time < now() - interval '3 days' and jobid in (select jobid from cron.job where jobname in ('cloud-sync', 'qbo-sync'))$$);
+select cloud_sync.save_copy('qbo');   -- QuickBooks Online has its own folder and switch, so its copy is made here
