@@ -19,7 +19,7 @@ Tables, log names and columns stay the same, so the daily checks and the timecar
 4. `nightly/build.sh <clones>`, then push `vis-timecard-editor`. The trial run starts at 3:20 AM Denver time, after the server's own.
 5. Compare: `select * from cloud_sync.compare('qbt_timesheets')`, and the same for `qbt_schedule_events`, `qbt_gps_days`, `qbt_users`, `qbt_jobcode_tree`, `onestep_points`.
    CompanyCam: `select info from cloud_sync.jobs where name = 'companycam'`. `agree` should equal `customers`, and `would_write` should be 0.
-6. Switch one sync: disable its server task, wait 3 minutes, `select cloud_sync.go_live('qbt')`. It refuses if the server ran in the last 2.5 minutes or the test copy isn't healthy.
+6. Switch one sync: disable its server task (`cloud-tasks.ps1 off` does the three minute tasks of QuickBooks Time and CompanyCam), wait 3 minutes, `select cloud_sync.go_live('qbt')`. It refuses if the server ran in the last 2.5 minutes or the test copy isn't healthy.
    `go_live` first saves a copy of every table that sync writes, in schema `cloud_sync_backup` with the time in its name.
    Overnight: `select cloud_sync.save_copy('nightly')`, disable the six tasks, then `update cloud_sync.nightly set on_ = (name <> 'trial')`.
 
