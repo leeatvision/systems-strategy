@@ -57,7 +57,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     if (waiting && !confirm(`${waiting} change${waiting === 1 ? " hasn't" : "s haven't"} reached the server yet and will be lost if you sign out now. Sign out anyway?`)) return;
     // Stop push on this device so a shared phone doesn't keep getting the last person's notifications.
     await disablePush().catch(() => {});
-    await supabase.auth.signOut();
+    await supabase.auth.signOut({ scope: "local" });
     await clearOffline();
   }, []);
 
