@@ -7,6 +7,7 @@ const env = (name: string, fallback: string) => Deno.env.get(name) ?? fallback;
 const sql = postgres(env("SUPABASE_DB_URL", ""), { max: 2, prepare: false, idle_timeout: 5 });
 const API = env("CC_SYNC_API_URL", "https://app.companycam.com/public_api/v1/customers");
 const JOB_MS = Number(env("CLOUD_SYNC_JOB_MS", "110000"));
+const SURE_AFTER = "10 minutes"; // CompanyCam's search has surely caught up with a new record by then
 const PAUSE_MS = Number(env("CC_SYNC_PAUSE_MS", "250"));
 const SYNC = "companycam_customers";
 const BREAKER_COUNT = 25, BREAKER_SHARE = 0.05;      // more writes than this in one run means something is wrong: write nothing
@@ -14,7 +15,7 @@ const FREEZE_AFTER = 5, FREEZE_WINDOW_MS = 24 * 3_600_000; // a record corrected
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const secret = async (n: string): Promise<string | null> => (await sql`select cloud_sync.get_secret(${"cloud_sync_" + n}) as v`)[0]?.v ?? null;
-type Item = { qbo_id: string; action: "create" | "patch" | "confirm" | "unfreeze" | "frozen" | "deactivate" | "error"; cc_id: string | null; error?: string;
+type Item = { qbo_id: string; action: "create" | "patch" | "confirm" | "unfreeze" | "frozen" | "deactivate" | "error"; cc_id: string | null; error?: string; waiting?: boolean;
   target?: Obj; old?: Obj; changed: string[]; mapping?: Obj; row?: Obj };
 
 class Run {
@@ -22,6 +23,7 @@ class Run {
   started = new Date();
   end = Date.now() + JOB_MS;
   calls = 0;
+  unsure = new Set<string>(); // customers whose last create got no clear answer a moment ago
   constructor(readonly live: boolean, readonly token: string) {}
 
   async api(method: string, path: string, body?: Obj): Promise<{ status: number; body: Obj; text: string }> {
@@ -74,6 +76,9 @@ class Run {
       cc_id = cust ? txt(cust.id) : null;
     }
     const old = currentValues(cust ?? {}), target = withoutRefused(buildTarget(row, parent, old), mapping?.email_rejected);
+    if (!cust && this.unsure.has(qbo_id)) {
+      return { ...base, action: "error", waiting: true, cc_id: null, error: "an earlier create got no clear answer; looking for it for 10 minutes before trying again" };
+    }
     if (!cust) return { ...base, action: "create", cc_id: null, target, old, changed: FIELDS };
     const changed = FIELDS.filter((f) => old[f] !== target[f]), frozen = !!mapping?.repair_frozen_at;
     return { ...base, action: changed.length ? (frozen ? "frozen" : "patch") : frozen ? "unfreeze" : "confirm", cc_id, target, old, changed };
@@ -84,6 +89,8 @@ class Run {
     const parents = new Map((await sql`select * from public.qbo_customers where qbo_id = any(${parentIds})`).map((r) => [r.qbo_id, r as Obj]));
     const mappings = new Map((await sql`select * from public.companycam_customers where qbo_id = any(${rows.map((r) => txt(r.qbo_id))})`).map((r) => [r.qbo_id, r as Obj]));
     const [{ n }] = await sql`select count(*)::int as n from public.companycam_customers`;
+    this.unsure = new Set((await sql`select distinct qbo_id from cloud_sync.companycam_log where action = 'create' and at > now() - ${SURE_AFTER}::interval
+      and (outcome = 'STARTED' or (outcome = 'FAILED' and (http_status = 0 or http_status >= 500)))`).map((r) => r.qbo_id));
     const items: Item[] = new Array(rows.length);
     let next = 0;
     await Promise.all(Array.from({ length: 4 }, async () => {
@@ -124,8 +131,11 @@ class Run {
 
   // One create or update, read back to prove it. Every write is kept in cloud_sync.companycam_log with the old values.
   async write(item: Item): Promise<"verified" | "mismatched" | "failed" | "froze"> {
-    const log = (outcome: string, status: number | null, more: Obj = {}) => sql`insert into cloud_sync.companycam_log ${sql({ qbo_id: item.qbo_id, companycam_id: item.cc_id,
-      action: item.action, outcome, http_status: status, changed: item.changed, old: sql.json(item.old!), sent: sql.json(item.target!), ...more } as Obj)}`;
+    // written before the request, so a run that dies half-way still leaves a trace of a create that may have gone through
+    const [{ id: entry }] = await sql`insert into cloud_sync.companycam_log ${sql({ qbo_id: item.qbo_id, companycam_id: item.cc_id, action: item.action, outcome: "STARTED",
+      changed: item.changed, old: sql.json(item.old!), sent: sql.json(item.target!) } as Obj)} returning id`;
+    const log = (outcome: string, status: number | null, more: Obj = {}) =>
+      sql`update cloud_sync.companycam_log set ${sql({ outcome, http_status: status, companycam_id: item.cc_id, sent: sql.json(item.target!), ...more } as Obj)} where id = ${entry}`;
     const send = (t: Obj) => this.api(item.action === "create" ? "POST" : "PATCH", item.action === "create" ? "" : `/${item.cc_id}`, payload(t));
     await this.mine(sql);
     let refused: string | null = null, r;
@@ -205,12 +215,13 @@ class Run {
       }
       for (const item of of("deactivate")) await sql`update public.companycam_customers set active_in_qbo = false, updated_at = now() where qbo_id = ${item.qbo_id}`;
 
+      const hold = n.failed > 0 || of("error").some((i) => i.waiting); // come back to these: the bookmark stays
       const errors = of("error").length, frozen = of("frozen").length, partial = n.failed + n.mismatched + errors + frozen + n.froze > 0;
       const detail = partial ? `failed=${n.failed} mismatched=${n.mismatched} errors=${errors} frozen=${frozen}${errors ? ` (${of("error")[0].qbo_id}: ${of("error")[0].error})` : ""}`.slice(0, 2000) : null;
       await this.record(partial ? "partial" : "success", state, {
         ...(partial ? { last_error: detail, ...(n.failed + n.mismatched + errors ? { consecutive_failures: state.consecutive_failures + 1 } : {}) } : fine),
       }, touched.length || partial ? { records_examined: rows.length, records_created: n.created, records_patched: n.patched, records_verified: n.verified,
-        records_mismatched: n.mismatched, records_failed: n.failed, records_frozen: frozen + n.froze, affected_qbo_ids: touched, error_detail: detail } : null, n.failed ? null : newest);
+        records_mismatched: n.mismatched, records_failed: n.failed, records_frozen: frozen + n.froze, affected_qbo_ids: touched, error_detail: detail } : null, hold ? null : newest);
       return { looked_at: rows.length, ...n };
     } catch (e) {
       const why = String((e as Error).message).slice(0, 2000);

@@ -10,6 +10,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import urllib.request
 from pathlib import Path
 
@@ -23,11 +24,25 @@ JOBS = {
 }
 
 
+def ask(action):
+    key = os.environ["DTOOLS_SUPABASE_KEY"].strip()
+    req = urllib.request.Request(f"{URL}/rest/v1/rpc/cloud_sync_server", json.dumps({"p_action": action}).encode(),
+                                 {"apikey": key, "Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+    return json.load(urllib.request.urlopen(req, timeout=60))
+
+
+def hold_companycam():
+    """The minute sync must wait while the full check runs, or both could create the same new customer."""
+    for _ in range(20):
+        if ask("companycam_hold") is True:
+            return True
+        time.sleep(10)
+    return False
+
+
 def write_keys():
     key = os.environ["DTOOLS_SUPABASE_KEY"].strip()
-    req = urllib.request.Request(f"{URL}/rest/v1/rpc/cloud_sync_server", json.dumps({"p_action": "nightly_keys"}).encode(),
-                                 {"apikey": key, "Authorization": f"Bearer {key}", "Content-Type": "application/json"})
-    k = json.load(urllib.request.urlopen(req, timeout=60))
+    k = ask("nightly_keys")
     shared = {"SUPABASE_URL": URL, "SUPABASE_SERVICE_KEY": key}
     files = {
         "qbt": ({"QBT_API_TOKEN": k["qbt_token"], "ONESTEP_API_KEY": k["onestep_api_key"]}, k["onestep_private_key"]),
@@ -49,8 +64,12 @@ def main(jobs):
     write_keys()
     failed = 0
     for job in jobs:
+        if job == "companycam" and not hold_companycam():
+            print("cc_reconcile.py: skipped, the minute sync didn't pause")
+            failed += 1
+            continue
         for folder, script, *args in JOBS[job]:
-            r = subprocess.run([sys.executable, f"scripts/{script}", *args], cwd=HERE / folder, stdin=subprocess.DEVNULL,
+            r = subprocess.run([sys.executable, f"scripts/{script}", *args], cwd=HERE / folder, timeout=900, stdin=subprocess.DEVNULL,
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8")
             failed += r.returncode != 0
             print(f"{script}: {'ok' if r.returncode == 0 else 'FAILED, see its run log in Supabase'}")
@@ -59,6 +78,8 @@ def main(jobs):
             crash = re.findall(r"^(\w+(?:Error|Exception|NotFound))\b", r.stdout, re.M)
             if r.returncode and crash:
                 print("  " + crash[-1])
+        if job == "companycam":
+            ask("companycam_release")
     return bool(failed)
 
 

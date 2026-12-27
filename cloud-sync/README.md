@@ -33,6 +33,11 @@ CompanyCam only: if the server's task runs while the cloud one is live, the clou
 - CompanyCam: a customer already found correct isn't looked up again each minute.
 - A failed CompanyCam table save is reported as a mismatch and picked up on the next run.
 
+## No duplicates in CompanyCam
+CompanyCam has no unique rule of its own, so the sync protects it: one run at a time, a search for `<qbo_id>_` before every create, no second
+create within 10 minutes of one that got no clear answer, a pause while the nightly check runs (the server never had one), a stop above 25
+writes, and a stop for good if the server's sync wakes up. `companycam_customers` is unique on both `qbo_id` and `companycam_id`.
+
 ## Tests
 `test/run.sh` runs the server's own Python beside the cloud functions against the same made-up apps and compares every row.
 `pwsh test/keys.ps1 <clones>` tests the key command. After editing `setup.sql`, run `test/make-install.sh`.

@@ -42,6 +42,9 @@ begin
   select * into strict j from cloud_sync.jobs where name = p_name for update;
   if j.mode not in ('test', 'live') then return j.mode; end if;
   if j.held_until > clock_timestamp() then return 'busy'; end if;
+  -- The nightly CompanyCam check lists every record once and then creates what is missing. A customer created meanwhile would be
+  -- made twice, so this sync waits while it runs: on the server at 1:30 AM, later on GitHub (which holds the turn itself).
+  if p_name = 'companycam' and (now() at time zone 'America/Denver')::time between '01:28' and '01:45' then return 'busy'; end if;
   -- CompanyCam makes new records, so two copies running could make duplicates. This one stops if the server's wakes up.
   if p_name = 'companycam' and j.mode = 'live' and exists (select 1 from public.companycam_sync_state s
       where s.sync_name = 'companycam_customers' and s.last_run_at > j.switched_at and s.last_run_at is distinct from j.heartbeat) then
@@ -154,6 +157,13 @@ begin
       perform cloud_sync.put_secret('cloud_sync_' || k, v); n := n + 1;
     end loop;
     return jsonb_build_object('saved', n);
+  elsif p_action = 'companycam_hold' then      -- true once the minute sync is idle; it then waits up to 20 minutes or until the release
+    update cloud_sync.jobs set held_until = clock_timestamp() + interval '20 minutes', holder = '00000000-0000-0000-0000-000000000001'
+     where name = 'companycam' and coalesce(held_until, '-infinity') < clock_timestamp();
+    return to_jsonb(found);
+  elsif p_action = 'companycam_release' then
+    update cloud_sync.jobs set held_until = null, holder = null where name = 'companycam' and holder = '00000000-0000-0000-0000-000000000001';
+    return to_jsonb(found);
   elsif p_action = 'nightly_keys' then
     return (select jsonb_object_agg(x, cloud_sync.get_secret('cloud_sync_' || x)) from unnest(names) x);
   elsif p_action = 'status' then

@@ -16,7 +16,7 @@ import cc_sync  # noqa: E402
 
 random.seed(11)
 ids = itertools.count(20000)
-account, calls, refuse, down = {}, [], set(), {"on": False}
+account, calls, refuse, down, hidden = {}, [], set(), {"on": False}, set()
 
 
 def answer(method, path, p, body, headers):
@@ -25,7 +25,7 @@ def answer(method, path, p, body, headers):
     if down["on"]:
         return 500, {"errors": ["down"]}
     if method == "GET" and len(parts) == 1:
-        rows = [c for c in account.values() if "q" not in p or p["q"] in json.dumps(c)]
+        rows = [c for c in account.values() if c["id"] not in hidden and ("q" not in p or p["q"] in json.dumps(c))]
         start, size = int(p.get("after", 0)), int(p["limit"])
         return 200, {"data": rows[start:start + size], "meta": {"has_next": start + size < len(rows), "next_cursor": str(start + size)}}
     if method == "GET":
@@ -33,6 +33,10 @@ def answer(method, path, p, body, headers):
     c = body["customer"]
     if c["email"] in refuse:
         return 422, {"errors": [{"field": "email_address", "message": "is invalid"}]}
+    if c["name"] == "Made but no answer":
+        account["8888"] = {"id": "8888", "contacts": [], **c}
+        hidden.add("8888")
+        return 504, {"errors": ["timeout"]}
     if c["name"] == "Server error":
         return 500, {"errors": ["boom"]}
     key = parts[1] if method == "PATCH" else str(next(ids))
@@ -181,6 +185,7 @@ def both(label, expect=None, settle=True):
     t.check(f"{label}: same CompanyCam account", not accounts, (list(accounts.items())[:2], out))
     if settle:   # so the next case starts clean; "a minute later" cases skip this
         t.sql("update public.qbo_customers set synced_to_supabase_at = synced_to_supabase_at - interval '1 hour'")
+        t.sql("update cloud_sync.companycam_log set at = at - interval '11 minutes'")
     if expect:
         t.check(f"{label}: {expect}", all(out.get(k) == v for k, v in expect.items()), out)
 
@@ -246,6 +251,13 @@ save_customer(customer(2011, **good)); cloud(); cloud(); calls.clear(); out = cl
 t.check("a handled customer isn't looked up again every minute", out.get("looked_at") == 0 and not calls, out)
 n = t.one("select count(*) from cloud_sync.companycam_log where outcome = 'SUCCESS' and old is not null and sent is not null")
 t.check("every write is logged with the old values", n >= 8, n)
+save_customer(customer(2013, **{**good, "display_name": "Made but no answer"})); before = len(account); cloud(); outs = [cloud(), cloud()]
+t.check("a create with no answer isn't repeated while CompanyCam's search lags", len(account) == before + 1 and all(o.get("created") == 0 for o in outs), outs)
+hidden.clear(); out = cloud()
+t.check("and the record is adopted once it shows up", len(account) == before + 1 and t.one("select companycam_id from public.companycam_customers where qbo_id = '2013'") == "8888", out)
+save_customer(customer(2014, **good)); before = len(account)
+t.check("the nightly check pauses the minute sync", t.one("select public.cloud_sync_server('companycam_hold')") is True and cloud().get("status") == "busy" and len(account) == before)
+t.check("a second pause is refused, and the release lets it run", t.one("select public.cloud_sync_server('companycam_hold')") is False and t.one("select public.cloud_sync_server('companycam_release')") is True and cloud().get("created") == 1)
 t.sql("update public.companycam_sync_state set last_run_at = now()")
 save_customer(customer(2012, **good)); size = len(account)
 t.check("stops for good if the server's sync wakes up", cloud().get("status") == "conflict" and cloud().get("status") == "conflict" and len(account) == size)
