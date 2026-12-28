@@ -51,3 +51,15 @@ writes, and a stop for good if the server's sync wakes up. `companycam_customers
 `test/run.sh` runs the server's own Python beside the cloud functions against the same made-up apps and compares every row.
 `test/dtools.sh` tests when D-Tools work is due and the function that starts GitHub.
 `pwsh test/keys.ps1 <clones>` tests the key command. After editing `setup.sql`, run `test/make-install.sh`.
+
+## Alerts
+
+`alerts.sql` (run after `dtools.sql`) keeps a list of what is wrong: a sync that is live and hasn't succeeded for 30 minutes, one that stopped
+because the server ran its own copy, a nightly check or overnight job that was missed, D-Tools work that failed 3 times, or the main timer itself.
+A sync that is off or testing never counts. It has its own 5-minute timer, and starts `sync-alert.yml` in vis-timecard-editor to send the email.
+GitHub also starts that workflow by itself every 6 hours, to notice a database that is down or can't reach GitHub.
+
+- One email when it starts, one a day while it lasts, one when it is over (after 15 quiet minutes).
+- Who gets it: the repository variable `SYNC_ALERT_TO` in vis-timecard-editor. Nothing is sent, and the run fails, without it.
+- What is wrong now: `select * from cloud_sync.problems(now(), cloud_sync.last_tick());`
+- Pause: `select cron.unschedule('cloud-sync-alerts');`, and disable the workflow "Sync alert" on GitHub.

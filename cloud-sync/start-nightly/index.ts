@@ -1,4 +1,4 @@
-// The database timer calls this, and it starts the overnight syncs or the D-Tools jobs on GitHub Actions. It can start those two workflows and nothing else.
+// The database timer calls this, and it starts the overnight syncs, the D-Tools jobs or the alert email on GitHub Actions. It can start those three workflows and nothing else.
 import postgres from "npm:postgres@3.4.7";
 
 const REPO = Deno.env.get("START_API_URL") ?? "https://api.github.com/repos/leeatvision/vis-timecard-editor";
@@ -9,7 +9,8 @@ Deno.serve(async (req) => {
   if (!row?.key || req.headers.get("x-cloud-sync-key") !== row.key) return new Response("no", { status: 403 });
   const { name, jobs, ref } = await req.json();
   const dtools = name === "dtools";
-  const [file, body] = dtools
+  const alert = name === "alert";
+  const [file, body] = alert ? ["sync-alert.yml", { ref: "main" }] : dtools
     ? ["dtools.yml", { ref, inputs: { job: jobs } }]
     : ["nightly-syncs.yml", { ref: "claude/project-thread-hspj8n", inputs: { jobs } }];
   let status = 0, note: string | null = null;
@@ -23,7 +24,8 @@ Deno.serve(async (req) => {
     status = res.status;
     if (!res.ok) note = `GitHub answered ${status}`;
   } catch (e) { note = String((e as Error).message).slice(0, 200); }
-  if (dtools) await sql`update cloud_sync.dtools set started_at = case when ${note === null} then clock_timestamp() else started_at end, error = ${note} where one`;
+  if (alert) await sql`update cloud_sync.alert_timer set error = ${note} where one`;
+  else if (dtools) await sql`update cloud_sync.dtools set started_at = case when ${note === null} then clock_timestamp() else started_at end, error = ${note} where one`;
   else await sql`update cloud_sync.nightly set started_at = case when ${note === null} then clock_timestamp() else started_at end, error = ${note} where name = ${name}`;
   return Response.json({ started: note === null, github_status: status });
 });
