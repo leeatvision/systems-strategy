@@ -21,7 +21,7 @@ Tables, log names and columns stay the same, so the daily checks and the timecar
    CompanyCam: `select info from cloud_sync.jobs where name = 'companycam'`. `agree` should equal `customers`, and `would_write` should be 0.
 6. Switch one sync: disable its server task (`cloud-tasks.ps1 off` does the three minute tasks of QuickBooks Time and CompanyCam), wait 3 minutes, `select cloud_sync.go_live('qbt')`. It refuses if the server ran in the last 2.5 minutes or the test copy isn't healthy.
    `go_live` first saves a copy of every table that sync writes, in schema `cloud_sync_backup` with the time in its name.
-   Overnight: `select cloud_sync.save_copy('nightly')`, disable the six tasks, then `update cloud_sync.nightly set on_ = (name <> 'trial')`.
+   Overnight: `select cloud_sync.save_copy('nightly')`, disable the six tasks (`cloud-tasks.ps1 off overnight` does them and OneStep), then `update cloud_sync.nightly set on_ = (name <> 'trial')`.
 
 **Going back:** `select cloud_sync.stop('qbt')`, wait 2 minutes, enable the server task. The server carries on from the same bookmark.
 CompanyCam only: if the server's task runs while the cloud one is live, the cloud one stops for good (mode `conflict`), because two copies could make duplicates.

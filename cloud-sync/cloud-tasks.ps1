@@ -2,10 +2,12 @@
 # "Run as administrator".
 #
 #   cloud-tasks.ps1 off    disables three tasks: the QuickBooks Time minute sync, its job list sync, and the CompanyCam minute sync
-#   cloud-tasks.ps1 on     enables the same three again. Only after Claude says the cloud copies have stopped
+#   cloud-tasks.ps1 off overnight    disables seven tasks: the OneStep minute sync and the six overnight jobs
+#   cloud-tasks.ps1 on [overnight]   enables the same ones again. Only after Claude says the cloud copies have stopped
 #
 # It touches no other task and deletes nothing. Safe to repeat.
-param([Parameter(Mandatory = $true, Position = 0)] [ValidateSet("off", "on")] [string]$Step)
+param([Parameter(Mandatory = $true, Position = 0)] [ValidateSet("off", "on")] [string]$Step,
+    [Parameter(Position = 1)] [ValidateSet("minute", "overnight")] [string]$Group = "minute")
 $ErrorActionPreference = "Stop"
 function Stop-Here($why) { Write-Host "STOPPED: $why" -ForegroundColor Red; exit 1 }
 
@@ -19,14 +21,16 @@ function Find-SyncTask($script) {
                 if (-not (Test-Path -LiteralPath $file) -and $a.WorkingDirectory) { $file = Join-Path $a.WorkingDirectory $file }
                 if (Test-Path -LiteralPath $file) { $text += "`n" + [IO.File]::ReadAllText($file) }
             }
-            if ($text -match [regex]::Escape($script)) {
+            if ($text -match ('(?<!\w)' + [regex]::Escape($script))) {
                 [pscustomobject]@{ Name = $task.TaskName; Path = $task.TaskPath; State = "$($task.State)"; Text = $text; Folder = "$($a.WorkingDirectory)".Trim('"') }
             }
         }
     }
 }
 
-$found = @(foreach ($script in "sync_incremental.py", "sync_jobcodes.py", "cc_sync.py") {
+$scripts = if ($Group -eq "minute") { "sync_incremental.py", "sync_jobcodes.py", "cc_sync.py" }
+    else { "onestep_sync.py", "onestep_recheck.py", "reconcile.py", "freeze_packets.py", "cc_reconcile.py", "vis_timeoff_sync.py", "vis_onestep_pull.py" }
+$found = @(foreach ($script in $scripts) {
     $t = @(Find-SyncTask $script)
     if ($t.Count -ne 1) { Stop-Here "expected one task that runs $script and found $($t.Count). Nothing was changed. Check that PowerShell was opened with 'Run as administrator', and send Claude this line." }
     $others = @([regex]::Matches($t[0].Text, '\w+\.py\b') | ForEach-Object { $_.Value } | Where-Object { $_ -ne $script } | Select-Object -Unique)
@@ -42,5 +46,5 @@ foreach ($t in $found) {
     if (($state -eq "Disabled") -ne ($Step -eq "off")) { Stop-Here "'$($t.Name)' is still $state. Send Claude this line." }
     Write-Host "$($t.Name): $state"
 }
-if ($Step -eq "off") { Write-Host "RESULT: OK. These three tasks are off. Leave every other task as it is." -ForegroundColor Green }
-else { Write-Host "RESULT: OK. These three tasks are on again." -ForegroundColor Green }
+if ($Step -eq "off") { Write-Host "RESULT: OK. These $($found.Count) tasks are off. Leave every other task as it is." -ForegroundColor Green }
+else { Write-Host "RESULT: OK. These $($found.Count) tasks are on again." -ForegroundColor Green }
