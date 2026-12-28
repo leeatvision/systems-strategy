@@ -3,11 +3,12 @@
 #
 #   cloud-tasks.ps1 off    disables three tasks: the QuickBooks Time minute sync, its job list sync, and the CompanyCam minute sync
 #   cloud-tasks.ps1 off overnight    disables seven tasks: the OneStep minute sync and the six overnight jobs
-#   cloud-tasks.ps1 on [overnight]   enables the same ones again. Only after Claude says the cloud copies have stopped
+#   cloud-tasks.ps1 off dtools       disables two tasks: VIS DTC pull and VIS DTC cycle
+#   cloud-tasks.ps1 on [group]       enables the same ones again. Only after Claude says the cloud copies have stopped
 #
 # It touches no other task and deletes nothing. Safe to repeat.
 param([Parameter(Mandatory = $true, Position = 0)] [ValidateSet("off", "on")] [string]$Step,
-    [Parameter(Position = 1)] [ValidateSet("minute", "overnight")] [string]$Group = "minute")
+    [Parameter(Position = 1)] [ValidateSet("minute", "overnight", "dtools")] [string]$Group = "minute")
 $ErrorActionPreference = "Stop"
 function Stop-Here($why) { Write-Host "STOPPED: $why" -ForegroundColor Red; exit 1 }
 
@@ -29,6 +30,7 @@ function Find-SyncTask($script) {
 }
 
 $scripts = if ($Group -eq "minute") { "sync_incremental.py", "sync_jobcodes.py", "cc_sync.py" }
+    elseif ($Group -eq "dtools") { "dtc_pull.py", "dtc_cycle.py" }
     else { "onestep_sync.py", "onestep_recheck.py", "reconcile.py", "freeze_packets.py", "cc_reconcile.py", "vis_timeoff_sync.py", "vis_onestep_pull.py" }
 $found = @(foreach ($script in $scripts) {
     $t = @(Find-SyncTask $script)

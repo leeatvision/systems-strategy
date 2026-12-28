@@ -32,7 +32,7 @@ CompanyCam only: if the server's task runs while the cloud one is live, the clou
 The two D-Tools tasks (`VIS DTC pull`, `VIS DTC cycle`) need a browser, so their Python runs on GitHub (`dtools.yml` in `vis-timecard-editor`).
 `dtools.sql` (run after `install.sql`) checks each minute for work, with `dtc_cycle.py`'s own rules, and starts GitHub only then: about 5 starts a day.
 - Before the switch: `cloud_sync.dtools.config` holds what `server\config.json` had (`recipients`, `report_url`), and `dtools.yml` is on `main`.
-- Switch: disable both tasks, check nothing in `vis_dtc_apply_queue` is `queued` or `applying`, then `update cloud_sync.dtools set mode = 'live' where one`.
+- Switch: disable both tasks (`cloud-tasks.ps1 off dtools`), check nothing in `vis_dtc_apply_queue` is `queued` or `applying`, then `update cloud_sync.dtools set mode = 'live' where one`.
 - Go back: `mode = 'off'`, wait for a running D-Tools job on GitHub to finish, enable both tasks.
 - See what is due: `select * from cloud_sync.dtools_due()`. What was started: `cloud_sync.dtools_starts`.
 
