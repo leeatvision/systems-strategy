@@ -28,6 +28,14 @@ CompanyCam only: if the server's task runs while the cloud one is live, the clou
 
 **Undoing a CompanyCam write:** `cloud_sync.companycam_log` keeps every create and update with the old values.
 
+## D-Tools
+The two D-Tools tasks (`VIS DTC pull`, `VIS DTC cycle`) need a browser, so their Python runs on GitHub (`dtools.yml` in `vis-timecard-editor`).
+`dtools.sql` (run after `install.sql`) checks each minute for work, with `dtc_cycle.py`'s own rules, and starts GitHub only then: about 5 starts a day.
+- Before the switch: `cloud_sync.dtools.config` holds what `server\config.json` had (`recipients`, `report_url`), and `dtools.yml` is on `main`.
+- Switch: disable both tasks, check nothing in `vis_dtc_apply_queue` is `queued` or `applying`, then `update cloud_sync.dtools set mode = 'live' where one`.
+- Go back: `mode = 'off'`, wait for a running D-Tools job on GitHub to finish, enable both tasks.
+- See what is due: `select * from cloud_sync.dtools_due()`. What was started: `cloud_sync.dtools_starts`.
+
 ## Different from the server on purpose
 - On a rate limit (429) a run stops and the next minute tries the same window, where Python waited 60 seconds.
 - The job list saves only rows that changed, except at night.
@@ -41,4 +49,5 @@ writes, and a stop for good if the server's sync wakes up. `companycam_customers
 
 ## Tests
 `test/run.sh` runs the server's own Python beside the cloud functions against the same made-up apps and compares every row.
+`test/dtools.sh` tests when D-Tools work is due and the function that starts GitHub.
 `pwsh test/keys.ps1 <clones>` tests the key command. After editing `setup.sql`, run `test/make-install.sh`.
