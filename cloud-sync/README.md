@@ -55,7 +55,8 @@ writes, and a stop for good if the server's sync wakes up. `companycam_customers
 ## Alerts
 
 `alerts.sql` (run after `dtools.sql`) keeps a list of what is wrong: a sync that is live and hasn't succeeded for 30 minutes, one that stopped
-because the server ran its own copy, a nightly check or overnight job that was missed, D-Tools work that failed 3 times, or the main timer itself.
+because the server ran its own copy, a nightly check or overnight job that was missed, D-Tools work that failed 3 times, the main timer itself,
+or a database over 400 MB (the Free plan stops at 500).
 A sync that is off or testing never counts. It has its own 5-minute timer, and starts `sync-alert.yml` in vis-timecard-editor to send the email.
 GitHub also starts that workflow by itself every 6 hours, to notice a database that is down or can't reach GitHub.
 

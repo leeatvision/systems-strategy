@@ -50,6 +50,9 @@ language sql stable set search_path = '' as $$
   union all
   select 'dtools_jobs', 'D-Tools job list: not refreshed for over a day.' from cloud_sync.dtools
    where mode = 'live' and (select max(pulled_at) from public.vis_dtc_jobs) < p_now - interval '26 hours'
+  union all   -- the Free plan stops taking new data at 500 MB
+  select 'space', 'Database space: over 400 MB of the 500 MB the Free plan allows. Syncs stop when it is full.'
+   where pg_catalog.pg_database_size(current_database()) > 400 * 1024 * 1024::bigint
 $$;
 
 create function cloud_sync.last_tick() returns timestamptz language sql stable set search_path = '' as $$
