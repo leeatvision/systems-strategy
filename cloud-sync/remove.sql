@@ -5,6 +5,7 @@ end $$;
 select cron.unschedule('cloud-sync');
 select cron.unschedule('cloud-sync-tidy');
 select cron.unschedule('cloud-sync-alerts');   -- only if alerts.sql was installed
+select cron.unschedule('cloud-sync-purge');    -- only if purge.sql was installed
 delete from vault.secrets where name like 'cloud\_sync\_%';
 drop function public.cloud_sync_server(text, jsonb);
 drop function if exists public.cloud_sync_alerts(text, jsonb);

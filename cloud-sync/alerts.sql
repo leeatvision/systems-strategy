@@ -50,6 +50,9 @@ language sql stable set search_path = '' as $$
   union all
   select 'dtools_jobs', 'D-Tools job list: not refreshed for over a day.' from cloud_sync.dtools
    where mode = 'live' and (select max(pulled_at) from public.vis_dtc_jobs) < p_now - interval '26 hours'
+  union all
+  select 'purge', 'Nightly cleanup of old GPS and sync logs: ' || coalesce('it stopped and deleted nothing. ' || left(l.error, 200), 'it has not run for over a day.')
+    from (select error, ran_at from cloud_sync.purge_log order by id desc limit 1) l where l.error is not null or l.ran_at < p_now - interval '30 hours'
   union all   -- the Free plan stops taking new data at 500 MB
   select 'space', 'Database space: over 400 MB of the 500 MB the Free plan allows. Syncs stop when it is full.'
    where pg_catalog.pg_database_size(current_database()) > 400 * 1024 * 1024::bigint

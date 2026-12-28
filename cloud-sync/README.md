@@ -64,3 +64,13 @@ GitHub also starts that workflow by itself every 6 hours, to notice a database t
 - Who gets it: the repository variable `SYNC_ALERT_TO` in vis-timecard-editor. Nothing is sent, and the run fails, without it.
 - What is wrong now: `select * from cloud_sync.problems(now(), cloud_sync.last_tick());`
 - Pause: `select cron.unschedule('cloud-sync-alerts');`, and disable the workflow "Sync alert" on GitHub.
+
+## Nightly cleanup
+
+`purge.sql` (run after `dtools.sql`, before `alerts.sql`) deletes location points older than 30 days and `qbt_sync_runs` lines older than 90 days, at 4:40 AM
+Mountain in winter. In the daily records (`qbt_daily_packet`) only the raw points go; the record, its times and its point count stay.
+It deletes nothing at all if a date looks wrong, a table has over 10,000 rows to delete, or the numbers don't match, and the alert says so.
+
+- What would go now: `select * from cloud_sync.purge_preview();` What went: `select * from cloud_sync.purge_log order by id desc;`
+- Stop it: `select cron.unschedule('cloud-sync-purge');`
+- Don't run `freeze_packets.py` by hand for days older than 30 days: it would write a new version without GPS.
