@@ -41,8 +41,10 @@ create function cloud_sync.dtools_due(p_now timestamptz default now()) returns t
        and coalesce((select max(pulled_at) from public.vis_dtc_jobs), '-infinity') < p_now - interval '4 hours')
   select d.reason, d.job from due d left join cloud_sync.dtools_starts s on s.reason = d.reason
    where not exists (select 1 from public.vis_dtc_runs r where r.kind = 'watchdog' and r.message = d.reason)   -- a warning goes out once
-     -- tried again after 15 minutes, after three tries every 2 hours; the job list signs in to D-Tools, so every 4 hours at most
-     and (s.reason is null or s.tried_at < p_now - case when d.reason = 'jobs' then interval '4 hours' when s.tries < 3 then interval '15 minutes' else interval '2 hours' end) $$;
+     -- tried again after 15 minutes, after three tries every 2 hours. The "report ready" email has someone waiting and doesn't sign in to D-Tools:
+     -- every 3 minutes for the first four. The job list does sign in, so every 4 hours at most.
+     and (s.reason is null or s.tried_at < p_now - case when d.reason = 'jobs' then interval '4 hours' when d.reason like 'email %' and s.tries < 4 then interval '2 minutes 30 seconds'
+          when s.tries < case when d.reason like 'email %' then 7 else 3 end then interval '15 minutes' else interval '2 hours' end) $$;
 
 create function cloud_sync.dtools_tick() returns void language plpgsql set search_path = '' as $$
 declare d cloud_sync.dtools; v_job text;
