@@ -3,7 +3,7 @@ name: Nightly syncs
 on:
   workflow_dispatch:
     inputs:
-      jobs: {description: "vis, companycam, companycam-dry, qbt (comma separated)", required: true}
+      jobs: {description: "vis, companycam, companycam-dry, qbt, qbt-deep, qbt-deep-dry (comma separated)", required: true}
   push:    # only loads the scripts, so GitHub knows this workflow and a broken copy shows up at once
     paths: [nightly_syncs/**, .github/workflows/nightly-syncs.yml]
 permissions:

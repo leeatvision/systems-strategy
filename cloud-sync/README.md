@@ -65,6 +65,13 @@ GitHub also starts that workflow by itself every 6 hours, to notice a database t
 - What is wrong now: `select * from cloud_sync.problems(now(), cloud_sync.last_tick());`
 - Pause: `select cron.unschedule('cloud-sync-alerts');`, and disable the workflow "Sync alert" on GitHub.
 
+`findings.sql` (run after `dtools.sql`, before `alerts.sql`) adds what the nightly rechecks found (records they had to correct, active customers no longer in
+CompanyCam, timesheets that vanished without a deletion record) and van trackers with no GPS for a day. A finding clears after the next clean check. A quiet van
+repeats weekly, the rest daily. Leave a van out: `insert into cloud_sync.vans_ignored (device_id, why) values ('...', '...');`, and delete the row to watch it again.
+
+**Weekly recheck:** the nightly row `deep` runs `nightly/deep_reconcile.py` on Sundays at 3:00 AM: the same QuickBooks Time recheck over 90 days instead of 21.
+Stop it: `update cloud_sync.nightly set on_ = false where name = 'deep';`
+
 ## Nightly cleanup
 
 `purge.sql` (run after `dtools.sql`, before `alerts.sql`) deletes location points older than 30 days and `qbt_sync_runs` lines older than 90 days, at 4:40 AM

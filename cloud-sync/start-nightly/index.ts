@@ -12,7 +12,7 @@ Deno.serve(async (req) => {
   const alert = name === "alert";
   const [file, body] = alert ? ["sync-alert.yml", { ref: "main" }] : dtools
     ? ["dtools.yml", { ref, inputs: { job: jobs } }]
-    : ["nightly-syncs.yml", { ref: "claude/project-thread-hspj8n", inputs: { jobs } }];
+    : ["nightly-syncs.yml", { ref: "main", inputs: { jobs } }];
   let status = 0, note: string | null = null;
   try {
     const res = await fetch(`${REPO}/actions/workflows/${file}/dispatches`, {

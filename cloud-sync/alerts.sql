@@ -2,7 +2,7 @@
 --   1. every 5 minutes, a timer of its own here looks for problems and, if there is one to tell about, starts sync-alert.yml on GitHub, which emails;
 --   2. every 6 hours GitHub starts the same workflow by itself. It also sees what this database can't report: the database not answering,
 --      its timer stopped, the key that starts GitHub no longer working, or an overnight job that failed on GitHub.
--- One email when a problem starts, one a day while it lasts, one when it is over. Addresses are in the workflow's private repo.
+-- One email when a problem starts, one a day while it lasts (one a week for a van tracker), one when it is over. Addresses are in the workflow's private repo.
 begin;
 
 create table cloud_sync.alerts (
@@ -36,8 +36,9 @@ language sql stable set search_path = '' as $$
     from j where mode = 'conflict' or (mode = 'live' and p_last_tick > p_now - interval '15 minutes'
          and good < p_now - case when name = 'qbt_jobcodes' then interval '30 hours' else interval '30 minutes' end)
   union all   -- started within an hour of its time, or it is missed for the night
-  select 'nightly_' || n.name, 'Overnight jobs (' || n.jobs || '): not started last night.' || coalesce(' ' || left(n.error, 200), '')
-    from cloud_sync.nightly n, lateral (select (date_trunc('day', (p_now at time zone 'America/Denver') - n.run_at::interval - interval '1 hour') + n.run_at::interval) at time zone 'America/Denver' as due) d
+  select 'nightly_' || n.name, 'Overnight jobs (' || n.jobs || '): not started ' || case when n.dow is null then 'last night.' else 'this week.' end || coalesce(' ' || left(n.error, 200), '')
+    from cloud_sync.nightly n, lateral (select date_trunc('day', (p_now at time zone 'America/Denver') - n.run_at::interval - interval '1 hour') as day) x,
+         lateral (select (x.day - make_interval(days => coalesce((extract(dow from x.day)::int - n.dow + 7) % 7, 0)) + n.run_at::interval) at time zone 'America/Denver' as due) d
    where n.on_ and n.name <> 'trial' and n.tried_at is not null and coalesce(n.started_at, '-infinity') < d.due
   union all
   select 'dtools_start', 'D-Tools jobs: GitHub could not be started. ' || left(error, 200) from cloud_sync.dtools where mode = 'live' and error is not null
@@ -53,6 +54,8 @@ language sql stable set search_path = '' as $$
   union all
   select 'purge', 'Nightly cleanup of old GPS and sync logs: ' || coalesce('it stopped and deleted nothing. ' || left(l.error, 200), 'it has not run for over a day.')
     from (select error, ran_at from cloud_sync.purge_log order by id desc limit 1) l where l.error is not null or l.ran_at < p_now - interval '30 hours'
+  union all
+  select * from cloud_sync.findings(p_now)
   union all   -- the Free plan stops taking new data at 500 MB
   select 'space', 'Database space: over 400 MB of the 500 MB the Free plan allows. Syncs stop when it is full.'
    where pg_catalog.pg_database_size(current_database()) > 400 * 1024 * 1024::bigint
@@ -78,11 +81,11 @@ begin
   update cloud_sync.alerts a set gone_at = v_now where a.key not like 'github %' and a.gone_at is null and not exists (select 1 from pg_temp.now_wrong w where w.key = a.key);
 end $$;
 
--- What to email: new problems, those still there a day later, and those gone for 15 minutes (so one that comes and goes isn't announced each time).
+-- What to email: new problems, those still there a day later (a week for a quiet van tracker), and those gone for 15 minutes (so one that comes and goes isn't announced each time).
 create function cloud_sync.alerts_due() returns table (key text, what text, state text, first_seen timestamptz) language sql stable set search_path = '' as $$
   select key, what, case when gone_at is not null then 'fixed' when emailed_at is null then 'new' else 'still' end, first_seen from cloud_sync.alerts
    where emailed_at is null or gone_at < now() - interval '15 minutes'
-      or (gone_at is null and key not like 'github %' and emailed_at < now() - interval '24 hours') $$;
+      or (gone_at is null and key not like 'github %' and emailed_at < now() - case when key like 'van %' then interval '7 days' else interval '24 hours' end) $$;
 
 -- Has its own timer, so it still works if the main one stops. GitHub is started at most every 20 minutes.
 create function cloud_sync.alert_tick() returns void language plpgsql set search_path = '' as $$

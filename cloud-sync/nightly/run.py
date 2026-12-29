@@ -1,6 +1,6 @@
 """Runs the office server's overnight scripts, unchanged, on GitHub Actions.
 
-Usage: python run.py vis,companycam,qbt      (companycam-dry only counts what would change; check only loads the scripts)
+Usage: python run.py vis,companycam,qbt      (companycam-dry and qbt-deep-dry only count what would change; check only loads the scripts)
 
 The keys come from Supabase's vault at run time and are written to .env files that vanish with the machine. The scripts'
 own output names people and customers, so it is never shown here: each script's result is in its Supabase run log.
@@ -21,6 +21,8 @@ JOBS = {
     "companycam": [("companycam", "cc_reconcile.py", "--confirm")],
     "companycam-dry": [("companycam", "cc_reconcile.py")],
     "qbt": [("qbt", "reconcile.py", "--live"), ("qbt", "freeze_packets.py", "--live"), ("qbt", "onestep_recheck.py", "--live")],
+    "qbt-deep": [("qbt", "deep_reconcile.py", "--live")],
+    "qbt-deep-dry": [("qbt", "deep_reconcile.py")],
 }
 
 
@@ -73,8 +75,8 @@ def main(jobs):
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8")
             failed += r.returncode != 0
             print(f"{script}: {'ok' if r.returncode == 0 else 'FAILED, see its run log in Supabase'}")
-            if job == "companycam-dry":   # counts only
-                print("\n".join(re.findall(r"(?:would create|would patch|already correct|errors):\s+\d+", r.stdout)))
+            if job.endswith("-dry"):   # counts only
+                print("\n".join(re.findall(r"(?:would create|would patch|already correct|errors|window|unexplained \(discrepancies\)|returned by QBT|stored in Supabase for window|API calls):\s+\d+", r.stdout)))
             crash = re.findall(r"^(\w+(?:Error|Exception|NotFound))\b", r.stdout, re.M)
             if r.returncode and crash:
                 print("  " + crash[-1])

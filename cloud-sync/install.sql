@@ -85,13 +85,15 @@ create function cloud_sync.jobcodes_due() returns boolean language sql stable se
 -- The overnight jobs, which run on GitHub Actions. 'trial' runs them after the server's own; 'vis' and 'qbt' take over at the
 -- server's times once the server's tasks are off. Times are Denver's. One start a day, tried each minute for up to an hour.
 create table cloud_sync.nightly (
-  name text primary key, run_at time not null, jobs text not null, on_ boolean not null, tried_at timestamptz, started_at timestamptz, error text);
+  name text primary key, run_at time not null, jobs text not null, on_ boolean not null, tried_at timestamptz, started_at timestamptz, error text,
+  dow int);   -- 0 is Sunday; empty means every night
 insert into cloud_sync.nightly (name, run_at, jobs, on_) values
   ('trial', '03:20', 'vis,companycam-dry,qbt', true), ('vis', '01:05', 'vis,companycam', false), ('qbt', '02:00', 'qbt', false);
+insert into cloud_sync.nightly (name, run_at, jobs, on_, dow) values ('deep', '03:00', 'qbt-deep', false, 0);
 alter table cloud_sync.nightly enable row level security;
 
 create function cloud_sync.nightly_due(n cloud_sync.nightly) returns boolean language sql stable set search_path = '' as $$
-  select n.on_ and now() >= t and now() < t + interval '1 hour' and coalesce(n.started_at, '-infinity') < t
+  select n.on_ and coalesce(n.dow = extract(dow from t at time zone 'America/Denver'), true) and now() >= t and now() < t + interval '1 hour' and coalesce(n.started_at, '-infinity') < t
      and coalesce(n.tried_at, '-infinity') < now() - interval '5 minutes'
     from (select (date_trunc('day', now() at time zone 'America/Denver') + n.run_at) at time zone 'America/Denver' as t) x $$;
 
