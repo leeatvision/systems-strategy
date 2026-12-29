@@ -1,0 +1,25 @@
+# The office server's overnight syncs. Supabase's timer starts it and says which jobs to run (cloud-sync/README.md in systems-strategy).
+name: Nightly syncs
+on:
+  workflow_dispatch:
+    inputs:
+      jobs: {description: "vis, companycam, companycam-dry, qbt, qbt-deep, qbt-deep-dry (comma separated)", required: true}
+  push:    # only loads the scripts, so GitHub knows this workflow and a broken copy shows up at once
+    paths: [nightly_syncs/**, .github/workflows/nightly-syncs.yml]
+permissions:
+  contents: read
+concurrency: nightly-syncs
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TZ: America/Denver
+      DTOOLS_SUPABASE_KEY: ${{ secrets.DTOOLS_SUPABASE_KEY }}
+      JOBS: ${{ inputs.jobs || 'check' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: pip install -q requests pyjwt cryptography tzdata python-dotenv
+      - run: python nightly_syncs/run.py "$JOBS"
