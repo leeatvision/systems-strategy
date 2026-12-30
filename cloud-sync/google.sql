@@ -22,7 +22,7 @@ create function cloud_sync.google_problems(p_now timestamptz) returns table (key
 
 create function cloud_sync.google_tick() returns void language sql set search_path = '' as $$
   select net.http_post(url := 'https://bzhgzxctgeiyznjsxube.supabase.co/functions/v1/google-drive-trial',
-    headers := jsonb_build_object('Content-Type', 'application/json', 'x-call-key', cloud_sync.get_secret('google_trial_key')),
+    headers := jsonb_build_object('Content-Type', 'application/json', 'x-call-key', (select decrypted_secret from vault.decrypted_secrets where name = 'google_trial_key')),
     body := '{"do": "check"}'::jsonb, timeout_milliseconds := 40000) from cloud_sync.google where on_ $$;
 revoke all on function cloud_sync.google_problems(timestamptz), cloud_sync.google_tick() from public;
 
