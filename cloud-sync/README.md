@@ -86,6 +86,8 @@ Stop it: `update cloud_sync.nightly set on_ = false where name = 'deep';`
 
 ## Nightly cleanup
 
+`google-takeoffs.sql` (run after `google.sql`) adds one line to the same emails: Takeoffs' Drive list or requests running late. The rules are in electrical-bid-engine.
+
 `google.sql` (run after `alerts.sql`) watches the one Google sign-in, ops@, that Drive work from the cloud depends on. Every 10 minutes it checks that the
 sign-in works and that ops@ can still add files to each folder in `cloud_sync.google_folders`; the alert emails tell after about 35 minutes. Add a row for each
 folder an app needs before that app switches over. Off until ops@ has signed in: `update cloud_sync.google set on_ = true, switched_at = now() where one;`
