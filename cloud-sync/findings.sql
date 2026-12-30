@@ -1,8 +1,6 @@
 -- What the nightly rechecks found, and van trackers that have gone quiet. alerts.sql emails these with the other problems. Run after dtools.sql, before alerts.sql.
+-- Also passes on what record-checks.sql found in the night, so run that file first.
 -- A finding stays until the next recheck comes back clean. A recheck that failed or never ran is the other alerts' job.
-create table cloud_sync.vans_ignored (device_id text primary key, why text not null, added timestamptz not null default now());   -- quiet on purpose, such as a van in a repair shop
-alter table cloud_sync.vans_ignored enable row level security;
-
 create function cloud_sync.findings(p_now timestamptz) returns table (key text, what text) language sql stable set search_path = '' as $$
   with cc as (select * from public.companycam_sync_runs where sync_name = 'companycam_customers_reconcile' and finished_at > p_now - interval '30 hours' order by started_at desc limit 1),
   lost as (   -- the recheck confirms every customer it finds. Customers no longer active in QuickBooks don't matter here.
@@ -40,5 +38,10 @@ create function cloud_sync.findings(p_now timestamptz) returns table (key text, 
           select device_id, display_name, active_state, tracking, last_point_at, (select last_ok_at from public.vis_sync_state where script_name = 'vis_onestep_pull.py') from public.vis_onestep_devices) d
    where d.active_state = 'active' and d.tracking = 'tracked' and d.last_point_at < d.synced - interval '24 hours'
      and d.device_id not in (select device_id from cloud_sync.vans_ignored)
+  union all
+  select f.key, f.what from cloud_sync.record_findings f
+  union all
+  select 'record_check', 'Nightly record checks: ' || coalesce('they stopped with an error. ' || left(l.error, 200), 'they have not run for over a day.')
+    from (select error, ran_at from cloud_sync.record_log order by id desc limit 1) l where l.error is not null or l.ran_at < p_now - interval '30 hours'
 $$;
 revoke all on function cloud_sync.findings(timestamptz) from public;
