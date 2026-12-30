@@ -69,6 +69,18 @@ GitHub also starts that workflow by itself every 6 hours, to notice a database t
 CompanyCam, timesheets that vanished without a deletion record) and van trackers with no GPS for a day. A finding clears after the next clean check. A quiet van
 repeats weekly, the rest daily. Leave a van out: `insert into cloud_sync.vans_ignored (device_id, why) values ('...', '...');`, and delete the row to watch it again.
 
+`record-checks.sql` (run after `dtools.sql`, before `findings.sql`) checks the records once a night, at 4:50 AM Mountain in winter: doubled or missing names, customers
+that don't match between QuickBooks and CompanyCam, bad job codes, time on closed codes, clock times, missing daily records, people not on the roster, vans with no driver,
+new trackers and new VIS users. It only reads. `findings.sql` passes what it finds to the emails, and each one clears after the next clean night.
+
+- What it would say now: `select * from cloud_sync.record_checks(now());` Every record behind it: `select * from cloud_sync.record_rows(now());`
+- Leave a record out: `insert into cloud_sync.record_known (chk, id, why) values ('...', '...', '...');` with `chk` and `id` as `record_rows` shows them.
+- Past nights: `select * from cloud_sync.record_log order by id desc;` Stop it: `select cron.unschedule('cloud-sync-records');`
+
+**Before the weekly timecard review:** `select * from timecard_data_check('2026-12-21', '2026-12-27');` The first row is CLEAR or STOP for the whole range.
+STOP rows say what is wrong, VAN rows name a person and day where the phone's GPS must stand in for the van's, NOTE rows are only information.
+It is only for the server key and the read-only database user, never the web.
+
 **Weekly recheck:** the nightly row `deep` runs `nightly/deep_reconcile.py` on Sundays at 3:00 AM: the same QuickBooks Time recheck over 90 days instead of 21.
 Stop it: `update cloud_sync.nightly set on_ = false where name = 'deep';`
 
