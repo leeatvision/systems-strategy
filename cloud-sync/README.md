@@ -76,6 +76,7 @@ new trackers and new VIS users. It only reads. `findings.sql` passes what it fin
 - What it would say now: `select * from cloud_sync.record_checks(now());` Every record behind it: `select * from cloud_sync.record_rows(now());`
 - Leave a record out: `insert into cloud_sync.record_known (chk, id, why) values ('...', '...', '...');` with `chk` and `id` as `record_rows` shows them.
 - Past nights: `select * from cloud_sync.record_log order by id desc;` Stop it: `select cron.unschedule('cloud-sync-records');`
+- For an existing installation, apply only the `create or replace function cloud_sync.record_checks(p_now timestamptz)` statement from `record-checks.sql` to update alert wording. The next scheduled check uses it.
 
 **Before the weekly timecard review:** `select * from timecard_data_check('2026-12-21', '2026-12-27');` The first row is CLEAR or STOP for the whole range.
 STOP rows say what is wrong, VAN rows name a person and day where the phone's GPS must stand in for the van's, NOTE rows are only information.
