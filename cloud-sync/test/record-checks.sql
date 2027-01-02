@@ -71,7 +71,10 @@ select pg_temp.broken('van_excluded', $$insert into public.onestep_points (devic
 select pg_temp.broken('van_old', $$insert into public.vis_onestep_points values ('v', pg_temp.at('2026-11-27 09:00'))$$);
 select pg_temp.broken('vis_user', $$insert into public.vis_qbt_users values (51, 'New', true)$$);
 select pg_temp.broken('vis_off', $$insert into public.vis_qbt_timeoff_all_mtn values (1, 50, 'Vic', '2026-12-10', 'Old PTO', false)$$);
-select pg_temp.broken('vis_warning', $$update public.vis_sync_runs set details = '{"warnings": ["Tracked van RENAMED: x"]}'$$, 'RENAMED');
+select pg_temp.broken('vis_warning', $$update public.vis_sync_runs
+  set details = jsonb_build_object('warnings', jsonb_build_array(
+    'Tracked van RENAMED in OneStep: device example-tracker-123456789 ''Previous Driver - 2013 NV2500'' -> ''Next Driver - 2013 NV2500''. The van may have a new driver; Lee checks the assignment.'))$$,
+  'The van may have a new driver; Lee checks the assignment.');
 select pg_temp.broken('shrank', $$insert into cloud_sync.record_log (ran_at, counts) values (pg_temp.at('2026-12-28 04:50'), cloud_sync.record_counts() || '{"time-off codes": 2}')$$, 'time-off codes: 2 down to 1');
 
 -- known ones are left out; more than 8 are counted, not listed

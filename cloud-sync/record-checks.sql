@@ -134,7 +134,7 @@ create function cloud_sync.record_rows(p_now timestamptz) returns table (chk tex
    where c.value::numeric < (l.counts ->> c.key)::numeric * case when c.key = 'time-off codes' then 1 else 0.98 end
 $$;
 
-create function cloud_sync.record_checks(p_now timestamptz) returns table (key text, what text) language sql stable set search_path = '' as $$
+create or replace function cloud_sync.record_checks(p_now timestamptz) returns table (key text, what text) language sql stable set search_path = '' as $$
   with said (chk, name, says) as (values
     ('qbo_parent', 'QuickBooks Online customers', 'the parent customer is missing or doesn''t fit'),
     ('qbo_missing', 'QuickBooks Online customers', 'a name or another required detail is missing'),
@@ -173,7 +173,12 @@ create function cloud_sync.record_checks(p_now timestamptz) returns table (key t
     ('shrank', 'Fewer records than the night before', 'check that nothing was lost')),
   r as (select x.*, row_number() over (partition by x.chk order by x.label) as n, count(*) over (partition by x.chk) as total from cloud_sync.record_rows(p_now) x
          where not exists (select 1 from cloud_sync.record_known k where k.chk = x.chk and k.id = x.id))
-  select 'found_rec_' || r.chk, s.name || ': ' || s.says || case when s.says like '%?' then ' ' else ': ' end || string_agg(left(r.label, 120), '; ' order by r.label) filter (where r.n <= 8)
+  select 'found_rec_' || r.chk, s.name || ': ' || s.says || case when s.says like '%?' then ' ' else ': ' end || string_agg(case
+        -- VIS warnings are complete sentences with the next step after the source details.
+        when r.chk = 'vis_warning' and length(r.label) > 500 then left(r.label, 499) || '…'
+        when r.chk = 'vis_warning' then rtrim(r.label, '.')
+        else left(r.label, 120)
+      end, '; ' order by r.label) filter (where r.n <= 8)
       || case when r.total > 8 then ' and ' || r.total - 8 || ' more' else '' end || '.'
     from r join said s using (chk) group by r.chk, s.name, s.says, r.total
 $$;
