@@ -100,3 +100,11 @@ It deletes nothing at all if a date looks wrong, a table has over 10,000 rows to
 - What would go now: `select * from cloud_sync.purge_preview();` What went: `select * from cloud_sync.purge_log order by id desc;`
 - Stop it: `select cron.unschedule('cloud-sync-purge');`
 - Don't run `freeze_packets.py` by hand for days older than 30 days: it would write a new version without GPS.
+
+## Timecard write test (passed January 2, 2027)
+
+Can Supabase add, change and delete a timecard entry in QuickBooks Time, as Timecard Editor does? Yes. With the key `qbt-sync` uses
+(Vault `cloud_sync_qbt_token`), one made-up entry was added, changed and deleted in 2.8 seconds, each step read back. The day was empty again after,
+and the minute sync recorded the deletion without a warning. Not tested: a full review's batches of 50, or a backup before deleting.
+`qbt-timecard-test/steps.ts` has the steps, with the person, day, job and times fixed. The live function is now an empty stub.
+Test: `node --experimental-strip-types cloud-sync/qbt-timecard-test/steps.test.ts`.
